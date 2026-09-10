@@ -21,6 +21,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-gst/go-gst/gst/app"
@@ -60,6 +61,7 @@ type PipelineConfig struct {
 	FinalizationRequired bool                                `yaml:"-"`
 
 	Info            *livekit.EgressInfo `yaml:"-"`
+	infoMu          sync.Mutex          `yaml:"-"`
 	Manifest        *Manifest           `yaml:"-"`
 	Live            bool                `yaml:"-"`
 	IsReplay        bool                `yaml:"-"`
@@ -1179,4 +1181,16 @@ func replaceAndClean(s string, replacements map[string]string) string {
 		s = strings.ReplaceAll(s, template, value)
 	}
 	return clean(s)
+}
+
+// LockInfo guards Info and the nested result messages it references. Hold it for every write and
+// release it before any IPC, GStreamer or upload call.
+func (p *PipelineConfig) LockInfo()   { p.infoMu.Lock() }
+func (p *PipelineConfig) UnlockInfo() { p.infoMu.Unlock() }
+
+// InfoSnapshot returns a copy of Info that is safe to read and marshal from any goroutine.
+func (p *PipelineConfig) InfoSnapshot() *livekit.EgressInfo {
+	p.infoMu.Lock()
+	defer p.infoMu.Unlock()
+	return proto.Clone(p.Info).(*livekit.EgressInfo)
 }

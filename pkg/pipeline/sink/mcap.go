@@ -71,7 +71,7 @@ func newMCAPSink(
 	wd *watchdog.Watchdog,
 	startedAt func() int64,
 ) (*MCAPSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
+	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
 	if err != nil {
 		return nil, err
 	}
