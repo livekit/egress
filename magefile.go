@@ -34,6 +34,7 @@ import (
 const (
 	gstVersionFile  = ".gst-version"
 	libniceVersion  = "0.1.21"
+	libsrtVersion   = "1.5.7"
 	chromiumVersion = "158.0.8127.88"
 	dockerBuild     = "docker build"
 	dockerBuildX    = "docker buildx build --push --platform linux/amd64,linux/arm64"
@@ -240,11 +241,12 @@ func buildGstreamer(cmd string) error {
 		commands = append(commands, fmt.Sprintf("%s"+
 			" --build-arg GSTREAMER_VERSION=%s"+
 			" --build-arg LIBNICE_VERSION=%s"+
+			" --build-arg LIBSRT_VERSION=%s"+
 			" -t livekit/gstreamer:%s-%s"+
 			" -t livekit/gstreamer:%s-%s-%s"+
 			" -f build/gstreamer/Dockerfile-%s"+
 			" ./build/gstreamer",
-			cmd, buildArgVersion, libniceVersion, gstVersion, build, gstVersion, build, runtime.GOARCH, build,
+			cmd, buildArgVersion, libniceVersion, libsrtVersion, gstVersion, build, gstVersion, build, runtime.GOARCH, build,
 		))
 	}
 

@@ -85,7 +85,6 @@ apt-get install -y --no-install-recommends \
   libsoup2.4-dev \
   libspandsp-dev \
   libspeex-dev \
-  libsrt-gnutls-dev \
   libsrtp2-dev \
   libssl-dev \
   libtag1-dev \

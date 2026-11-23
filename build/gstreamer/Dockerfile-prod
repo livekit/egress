@@ -90,7 +90,6 @@ RUN apt-get update && \
         libsoup2.4-1 \
         libspandsp2 \
         libspeex1 \
-        libsrt1.5-openssl \
         libsrtp2-1 \
         libssl3 \
         libtag1v5 \
