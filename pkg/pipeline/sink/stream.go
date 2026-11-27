@@ -25,6 +25,7 @@ import (
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/logging"
 	"github.com/livekit/egress/pkg/pipeline/builder"
+	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/logger"
 )
@@ -36,12 +37,15 @@ type StreamSink struct {
 	bin    *builder.StreamBin
 	closed core.Fuse
 
+	wd *watchdog.Watchdog
+
 	mu      deadlock.RWMutex
 	streams map[string]*builder.Stream
+	watches map[string]*watchdog.Destination
 	loggers map[string]*logging.CSVLogger[logging.StreamStats]
 }
 
-func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config.StreamConfig) (*StreamSink, error) {
+func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config.StreamConfig, wd *watchdog.Watchdog) (*StreamSink, error) {
 	streamBin, err := builder.BuildStreamBin(p, conf, o)
 	if err != nil {
 		return nil, err
@@ -53,7 +57,9 @@ func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config
 		},
 		conf:    conf,
 		bin:     streamBin,
+		wd:      wd,
 		streams: make(map[string]*builder.Stream),
+		watches: make(map[string]*watchdog.Destination),
 		loggers: make(map[string]*logging.CSVLogger[logging.StreamStats]),
 	}
 	p.AddOnStop(func() error {
@@ -111,9 +117,11 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 	if err != nil {
 		return err
 	}
+	watch := watchInput(s.wd, ss.Bin, types.EgressTypeStream, stream.RedactedUrl)
 
 	s.mu.Lock()
 	s.streams[stream.Name] = ss
+	s.watches[stream.Name] = watch
 	if s.conf.Debug.EnableStreamLogging && s.bin.OutputType == types.OutputTypeRTMP {
 		csvLogger, err := logging.NewCSVLogger[logging.StreamStats](stream.Name)
 		if err != nil {
@@ -129,7 +137,11 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 		ss.StartMonitor()
 	}
 
-	return s.bin.Bin.AddSinkBin(ss.Bin)
+	if err = s.bin.Bin.AddSinkBin(ss.Bin); err != nil {
+		s.wd.Detach(watch)
+		return err
+	}
+	return nil
 }
 
 func (s *StreamSink) GetStream(name string) (*config.Stream, error) {
@@ -162,8 +174,13 @@ func (s *StreamSink) RemoveStream(stream *config.Stream) error {
 		return errors.ErrStreamNotFound(stream.RedactedUrl)
 	}
 	delete(s.streams, stream.Name)
+	watch := s.watches[stream.Name]
+	delete(s.watches, stream.Name)
 	s.mu.Unlock()
 
+	if watch != nil {
+		s.wd.Detach(watch)
+	}
 	ss.StopMonitor()
 
 	return s.bin.Bin.RemoveSinkBin(stream.Name)

@@ -32,6 +32,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/builder"
 	"github.com/livekit/egress/pkg/pipeline/sink/m3u8"
 	"github.com/livekit/egress/pkg/pipeline/sink/uploader"
+	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/logger"
@@ -90,6 +91,7 @@ func newSegmentSink(
 	o *config.SegmentConfig,
 	callbacks *gstreamer.Callbacks,
 	monitor *stats.HandlerMonitor,
+	wd *watchdog.Watchdog,
 ) (*SegmentSink, error) {
 	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
 	if err != nil {
@@ -115,6 +117,7 @@ func newSegmentSink(
 	if err != nil {
 		return nil, err
 	}
+	watchInput(wd, segmentBin, types.EgressTypeSegments, string(o.SegmentOutputType))
 	if err = p.AddSinkBin(segmentBin); err != nil {
 		return nil, err
 	}

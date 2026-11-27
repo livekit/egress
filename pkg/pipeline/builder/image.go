@@ -31,8 +31,15 @@ const (
 	imageQueueLatency = 200 * time.Millisecond
 )
 
-func BuildImageBin(c *config.ImageConfig, pipeline *gstreamer.Pipeline, p *config.PipelineConfig) (*gstreamer.Bin, error) {
+// BuildImageBin builds an image branch. onVideo runs for every video buffer that enters it; audio only reaches a
+// fakesink there and is not output.
+func BuildImageBin(c *config.ImageConfig, pipeline *gstreamer.Pipeline, p *config.PipelineConfig, onVideo func()) (*gstreamer.Bin, error) {
 	b := pipeline.NewBin(fmt.Sprintf("image_%s", c.Id))
+	b.AddOnInput(func(srcBin string) {
+		if srcBin != audioBinName {
+			onVideo()
+		}
+	})
 
 	var err error
 	var fakeAudio *gst.Element

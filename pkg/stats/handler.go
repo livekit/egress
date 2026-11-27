@@ -47,6 +47,11 @@ type HandlerMonitor struct {
 	backupCounter        *prometheus.CounterVec
 	finalizationDuration *prometheus.HistogramVec
 	streamReconnects     *prometheus.CounterVec
+	destinationsAttached *prometheus.CounterVec
+	destinationsDetached *prometheus.CounterVec
+	productionStalls     *prometheus.CounterVec
+	productionStallEnds  *prometheus.CounterVec
+	productionStallTime  *prometheus.HistogramVec
 }
 
 func NewHandlerMonitor(nodeID, clusterID string) *HandlerMonitor {
@@ -100,7 +105,53 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		ConstLabels: constantLabels,
 	}, []string{labelType})
 
-	reg.MustRegister(m.uploadsCounter, m.uploadsResponseTime, m.backupCounter, m.finalizationDuration, m.streamReconnects)
+	destinationLabels := []string{labelType, labelOutputKind} // type: request type; output_kind: file, stream, websocket, segments, images
+
+	m.destinationsAttached = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "destinations_attached_total",
+		Help:        "Number of output destinations the production watchdog started watching; minus destinations_detached_total is the number active now.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.destinationsDetached = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "destinations_detached_total",
+		Help:        "Number of output destinations the production watchdog stopped watching, at removal or at egress end.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.productionStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "production_stalls_total",
+		Help:        "Number of times the pipeline stopped producing media for a destination; minus production_stall_ends_total is the number stalled now.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.productionStallEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "production_stall_ends_total",
+		Help:        "Number of production stalls that ended, by recovery or by the destination going away.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.productionStallTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "production_stall_seconds",
+		Help:        "Duration of ended production stalls in seconds, from the last media before the stall to the next.",
+		Buckets:     []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800},
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	reg.MustRegister(
+		m.uploadsCounter, m.uploadsResponseTime, m.backupCounter, m.finalizationDuration, m.streamReconnects,
+		m.destinationsAttached, m.destinationsDetached, m.productionStalls, m.productionStallEnds, m.productionStallTime,
+	)
 
 	return m
 }
@@ -127,6 +178,24 @@ func (m *HandlerMonitor) ObserveFinalization(requestType, outputs string, elapse
 
 func (m *HandlerMonitor) IncStreamReconnects(requestType string) {
 	m.streamReconnects.With(prometheus.Labels{labelType: requestType}).Inc()
+}
+
+func (m *HandlerMonitor) DestinationAttached(requestType, outputKind string) {
+	m.destinationsAttached.With(prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}).Inc()
+}
+
+func (m *HandlerMonitor) DestinationDetached(requestType, outputKind string) {
+	m.destinationsDetached.With(prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}).Inc()
+}
+
+func (m *HandlerMonitor) ProductionStallStarted(requestType, outputKind string) {
+	m.productionStalls.With(prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}).Inc()
+}
+
+func (m *HandlerMonitor) ProductionStallEnded(requestType, outputKind string, stalledFor time.Duration) {
+	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
+	m.productionStallEnds.With(labels).Inc()
+	m.productionStallTime.With(labels).Observe(stalledFor.Seconds())
 }
 
 func (m *HandlerMonitor) RegisterSegmentsChannelSizeGauge(nodeID, clusterID, egressID string, channelSizeFunction func() float64) {

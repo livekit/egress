@@ -33,6 +33,7 @@ const (
 	labelStatus         = "status"
 	labelCustomEndpoint = "custom_endpoint"
 	labelOutputs        = "outputs"
+	labelOutputKind     = "output_kind"
 )
 
 func (m *Monitor) initPrometheus() {

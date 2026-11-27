@@ -77,6 +77,50 @@ func TestHandlerMonitor_ExportsFinalizationAndReconnects(t *testing.T) {
 	}, labelMap(counter.Metric[0]))
 }
 
+// The watchdog's counter pairs and duration histogram carry only type and
+// output_kind, so same-labelled series from different handlers add in the
+// service merge and no per-egress series is created.
+func TestHandlerMonitor_ExportsProductionWatchdog(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := newHandlerMonitor("node", "cluster", reg)
+
+	m.DestinationAttached("room_composite", "stream")
+	m.DestinationAttached("room_composite", "stream")
+	m.DestinationDetached("room_composite", "stream")
+	m.ProductionStallStarted("room_composite", "stream")
+	m.ProductionStallEnded("room_composite", "stream", 42*time.Second)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	byName := map[string]*dto.MetricFamily{}
+	for _, f := range FilterHandlerFamilies(families) {
+		byName[f.GetName()] = f
+	}
+	labels := map[string]string{
+		"node_id": "node", "cluster_id": "cluster", "type": "room_composite", "output_kind": "stream",
+	}
+
+	for name, want := range map[string]float64{
+		"livekit_egress_destinations_attached_total": 2,
+		"livekit_egress_destinations_detached_total": 1,
+		"livekit_egress_production_stalls_total":     1,
+		"livekit_egress_production_stall_ends_total": 1,
+	} {
+		f, ok := byName[name]
+		require.True(t, ok, name)
+		require.Len(t, f.Metric, 1)
+		require.Equal(t, want, f.Metric[0].Counter.GetValue(), name)
+		require.Equal(t, labels, labelMap(f.Metric[0]), name)
+	}
+
+	hist, ok := byName["livekit_egress_production_stall_seconds"]
+	require.True(t, ok)
+	require.Len(t, hist.Metric, 1)
+	require.Equal(t, uint64(1), hist.Metric[0].Histogram.GetSampleCount())
+	require.Equal(t, 42.0, hist.Metric[0].Histogram.GetSampleSum())
+	require.Equal(t, labels, labelMap(hist.Metric[0]))
+}
+
 func labelMap(m *dto.Metric) map[string]string {
 	out := make(map[string]string, len(m.Label))
 	for _, l := range m.Label {

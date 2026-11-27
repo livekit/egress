@@ -94,12 +94,15 @@ func createGhostPadsLocked(src, sink *Bin, queue *gst.Element) (*gst.GhostPad, *
 			return nil, nil, errors.ErrPadLinkFailed(queue.GetName(), sinkName, padReturn.String())
 		}
 
-		sinkGhostPad := gst.NewGhostPad(fmt.Sprintf("%s_%s_src", srcName, sinkName), queue.GetStaticPad("sink"))
+		queueSinkPad := queue.GetStaticPad("sink")
+		sink.probeInputLocked(queueSinkPad, srcName)
+		sinkGhostPad := gst.NewGhostPad(fmt.Sprintf("%s_%s_src", srcName, sinkName), queueSinkPad)
 		sink.pads[srcName] = sinkGhostPad
 		sink.bin.AddPad(sinkGhostPad.Pad)
 		return srcGhostPad, sinkGhostPad, nil
 	}
 
+	sink.probeInputLocked(sinkPad, srcName)
 	sinkGhostPad := gst.NewGhostPad(fmt.Sprintf("%s_%s_src", srcName, sinkName), sinkPad)
 	sink.pads[srcName] = sinkGhostPad
 	sink.bin.AddPad(sinkGhostPad.Pad)

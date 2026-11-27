@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -168,6 +169,32 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	if stat.Size() == 0 {
 		t.Fatal("output file is empty")
 	}
+
+	// the file destination counts as active from PLAYING and is released at EOS, with no stall in between
+	require.Equal(t, 1.0, destinationCounter(t, "livekit_egress_destinations_attached_total", "file"))
+	require.Equal(t, 1.0, destinationCounter(t, "livekit_egress_destinations_detached_total", "file"))
+	require.Zero(t, destinationCounter(t, "livekit_egress_production_stalls_total", "file"))
+}
+
+// destinationCounter reads a handler counter for one output kind from the default registry.
+func destinationCounter(t *testing.T, name, outputKind string) float64 {
+	t.Helper()
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.Metric {
+			for _, l := range m.Label {
+				if l.GetName() == "output_kind" && l.GetValue() == outputKind {
+					return m.Counter.GetValue()
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // TestOnEOSSentBeforePipelineBuilt: a writer whose track EOFs during the build
