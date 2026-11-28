@@ -117,7 +117,7 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 	if err != nil {
 		return err
 	}
-	watch := watchInput(s.wd, ss.Bin, types.EgressTypeStream, stream.RedactedUrl)
+	watch := watchInput(s.wd, ss.Bin, types.EgressTypeStream, stream.Name)
 
 	s.mu.Lock()
 	s.streams[stream.Name] = ss
