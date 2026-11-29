@@ -78,7 +78,7 @@ func TestHandlerMonitor_ExportsFinalizationAndReconnects(t *testing.T) {
 }
 
 // The watchdog's counter pairs and duration histogram carry only type and
-// output_kind, so same-labelled series from different handlers add in the
+// output_kind, so same-labeled series from different handlers add in the
 // service merge and no per-egress series is created.
 func TestHandlerMonitor_ExportsProductionWatchdog(t *testing.T) {
 	reg := prometheus.NewRegistry()

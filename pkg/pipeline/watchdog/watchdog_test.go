@@ -15,17 +15,17 @@
 package watchdog
 
 import (
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/linkdata/deadlock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/livekit/egress/pkg/types"
 )
 
 type recording struct {
-	mu                                 sync.Mutex
+	mu                                 deadlock.Mutex
 	attached, detached, started, ended int
 	durations                          []time.Duration
 }

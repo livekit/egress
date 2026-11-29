@@ -20,9 +20,9 @@
 package watchdog
 
 import (
-	"sync"
 	"time"
 
+	"github.com/linkdata/deadlock"
 	"go.uber.org/atomic"
 
 	"github.com/livekit/egress/pkg/types"
@@ -114,7 +114,7 @@ type Watchdog struct {
 	threshold   time.Duration
 	interval    time.Duration
 
-	mu           sync.Mutex
+	mu           deadlock.Mutex
 	state        state
 	watching     bool
 	done         chan struct{}
