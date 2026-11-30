@@ -178,19 +178,19 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 			GstReady:   make(chan struct{}),
 			BuildReady: make(chan struct{}),
 		},
-		sinks:    make(map[types.EgressType][]sink.Sink),
-		monitor:  monitor,
-		watchdog: watchdog.New(conf.RequestType, monitor),
+		sinks:   make(map[types.EgressType][]sink.Sink),
+		monitor: monitor,
 		stats: controllerStats{
 			droppedVideoBuffersByQueue: make(map[string]uint64),
 			droppedAudioBuffersByQueue: make(map[string]uint64),
 			mixerDropsByPad:            make(map[string]*padDrops),
 		},
 	}
+	c.watchdog = watchdog.New(conf.RequestType, monitor, watchdog.Options{Position: c.playheadPosition})
 	c.callbacks.SetOnError(c.OnError)
 	c.callbacks.SetOnEOSSent(c.onEOSSent)
 	if c.copiesInput() {
-		c.callbacks.AddOnTrackAdded(func(ts *config.TrackSource) { c.watchdog.TrackAdded(ts.TrackID) })
+		c.callbacks.AddOnTrackAdded(c.reportTrack)
 		c.callbacks.AddOnTrackMuted(func(trackID string) { c.watchdog.SetTrackActive(trackID, false) })
 		c.callbacks.AddOnTrackUnmuted(func(trackID string) { c.watchdog.SetTrackActive(trackID, true) })
 		c.callbacks.AddOnTrackRemoved(c.watchdog.TrackRemoved)
@@ -209,6 +209,24 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 // is quiet. For such a pipeline quiet input is quiet output, so the watchdog follows the tracks.
 func (c *Controller) copiesInput() bool {
 	return c.Passthrough || c.TrackPreserving()
+}
+
+// reportTrack tells the watchdog which destination input carries a track: the track's own branch in a
+// track-preserving pipeline, the bin of its kind otherwise.
+func (c *Controller) reportTrack(ts *config.TrackSource) {
+	input := builder.SourceBinName(ts.TrackKind)
+	if c.TrackPreserving() {
+		input = ts.TrackID
+	}
+	c.watchdog.TrackAdded(ts.TrackID, input)
+}
+
+// playheadPosition is the pipeline's position, once the pipeline is built.
+func (c *Controller) playheadPosition() (time.Duration, bool) {
+	if c.p == nil {
+		return 0, false
+	}
+	return c.p.PlayheadPosition()
 }
 
 func (c *Controller) BuildPipeline() error {
@@ -251,10 +269,10 @@ func (c *Controller) BuildPipeline() error {
 
 	if c.copiesInput() {
 		for _, ts := range c.AudioTracks {
-			c.watchdog.TrackAdded(ts.TrackID)
+			c.reportTrack(ts)
 		}
 		for _, ts := range c.VideoTracks {
-			c.watchdog.TrackAdded(ts.TrackID)
+			c.reportTrack(ts)
 		}
 	}
 

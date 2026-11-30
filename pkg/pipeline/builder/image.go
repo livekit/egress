@@ -31,14 +31,15 @@ const (
 	imageQueueLatency = 200 * time.Millisecond
 )
 
-// BuildImageBin builds an image branch. onVideo runs for every video buffer that enters it; audio only reaches a
-// fakesink there and is not output.
-func BuildImageBin(c *config.ImageConfig, pipeline *gstreamer.Pipeline, p *config.PipelineConfig, onVideo func()) (*gstreamer.Bin, error) {
+// BuildImageBin builds an image branch. onVideoInput is called for the video inputs linked into it; audio only
+// reaches a fakesink there and is not output.
+func BuildImageBin(c *config.ImageConfig, pipeline *gstreamer.Pipeline, p *config.PipelineConfig, onVideoInput gstreamer.InputFunc) (*gstreamer.Bin, error) {
 	b := pipeline.NewBin(fmt.Sprintf("image_%s", c.Id))
-	b.AddOnInput(func(srcBin string) {
-		if srcBin != audioBinName {
-			onVideo()
+	b.AddOnInput(func(srcBin string) gstreamer.BufferFunc {
+		if srcBin == audioBinName {
+			return nil
 		}
+		return onVideoInput(srcBin)
 	})
 
 	var err error

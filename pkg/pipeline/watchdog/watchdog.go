@@ -13,15 +13,20 @@
 // limitations under the License.
 
 // Package watchdog detects destinations that have stopped receiving media. A
-// destination's clock is fed from the input of its bin, in front of any queue.
-// Behind a leaky queue the clock runs whatever the sink does, so a stall means
-// the pipeline stopped producing. With no leaky queue in between, as for a
-// single file, segment or websocket output or a non-live pipeline, a blocked
-// sink stops the clock too. Destinations count as active, and stalls are
-// measured, between the pipeline reaching PLAYING and EOS.
+// destination has one clock per upstream bin that feeds it, set at the input
+// of the destination's bin, in front of any queue. Behind a leaky queue the
+// clocks run whatever the sink does, so a stall means the pipeline stopped
+// producing. With no leaky queue in between, as for a single file, segment or
+// websocket output or a non-live pipeline, a blocked sink stops the clocks
+// too. A destination is stalled when any input that has to be fed is quiet.
+// An input does not have to be fed while the source track it carries is
+// inactive, which only a pipeline that copies its tracks reports. Destinations
+// count as active, and stalls are measured, between the pipeline reaching
+// PLAYING and EOS.
 package watchdog
 
 import (
+	"slices"
 	"time"
 
 	"github.com/frostbyte73/core"
@@ -33,7 +38,7 @@ import (
 )
 
 const (
-	// stallThreshold is how long a destination may receive nothing before it is stalled
+	// stallThreshold is how long an input may deliver nothing before its destination is stalled
 	stallThreshold = 10 * time.Second
 	checkInterval  = 2 * time.Second
 )
@@ -47,6 +52,12 @@ type Recorder interface {
 	ProductionStallEnded(requestType, outputKind string, stalledFor time.Duration)
 }
 
+type Options struct {
+	// Position reports the pipeline's playhead position, which is logged with
+	// the stalls the periodic check finds.
+	Position func() (time.Duration, bool)
+}
+
 type state int
 
 const (
@@ -55,29 +66,62 @@ const (
 	stateStopped
 )
 
-// Destination is one output destination's production clock.
-type Destination struct {
-	kind types.EgressType
-	name string
-	now  func() time.Time
-
+// input is one upstream bin feeding a destination.
+type input struct {
+	name       string
 	progressAt atomic.Int64
 
+	// since is when the input last started having to be fed; guarded by Watchdog.mu
+	since time.Time
+}
+
+// track is a source track reported by a pipeline that copies its tracks, and
+// the name of the input its media arrives on.
+type track struct {
+	input  string
+	active bool
+}
+
+// Destination is one output destination and the clocks of its inputs.
+type Destination struct {
+	w    *Watchdog
+	kind types.EgressType
+	name string
+
 	// guarded by Watchdog.mu
+	inputs     []*input
+	linked     bool
 	clockStart time.Time
 	stallStart time.Time
 	counted    bool
 }
 
-// Touch records that the pipeline handed this destination media. It is safe
-// to call from any thread.
-func (d *Destination) Touch() {
-	d.progressAt.Store(d.now().UnixNano())
+// Input registers an upstream bin that feeds the destination and returns the
+// function to call for every buffer it delivers. That function takes no lock
+// and is safe to call from any thread. Input is passed to a bin as its
+// gstreamer.InputFunc.
+func (d *Destination) Input(srcBin string) func() {
+	in := &input{name: srcBin}
+	d.w.mu.Lock()
+	d.inputs = append(d.inputs, in)
+	d.linked = true
+	d.w.mu.Unlock()
+
+	now := d.w.now
+	return func() {
+		in.progressAt.Store(now().UnixNano())
+	}
 }
 
-func (d *Destination) lastProgress() time.Time {
+// lastDelivery is when an input last delivered a buffer. Nothing before the
+// destination's clock started, or before the input last started having to be
+// fed, is held against it.
+func (d *Destination) lastDelivery(in *input) time.Time {
 	last := d.clockStart
-	if ns := d.progressAt.Load(); ns > 0 {
+	if in.since.After(last) {
+		last = in.since
+	}
+	if ns := in.progressAt.Load(); ns > 0 {
 		if t := time.Unix(0, ns); t.After(last) {
 			last = t
 		}
@@ -100,19 +144,23 @@ func (d *Destination) closeStall(now time.Time) (event, bool) {
 }
 
 // event is a stall starting or ending. A stall ends by recovering, or is closed when its destination is detached
-// or the clocks pause.
+// or the input causing it no longer has to be fed. input names the quiet input when the destination has several.
 type event struct {
-	kind       types.EgressType
-	name       string
-	started    bool
-	recovered  bool
-	stalledFor time.Duration
+	kind        types.EgressType
+	name        string
+	input       string
+	started     bool
+	recovered   bool
+	stalledFor  time.Duration
+	position    time.Duration
+	hasPosition bool
 }
 
 // Watchdog owns the destinations of one egress and the goroutine that checks them.
 type Watchdog struct {
 	requestType string
 	recorder    Recorder
+	opts        Options
 	now         func() time.Time
 	threshold   time.Duration
 	interval    time.Duration
@@ -124,22 +172,22 @@ type Watchdog struct {
 	done         chan struct{}
 	destinations map[*Destination]struct{}
 
-	// tracks holds whether each reported source track is active; the clocks
-	// pause while tracks are reported and none is active
-	tracks map[string]bool
-	paused bool
+	// tracks holds the source tracks a pipeline that copies its tracks has
+	// reported, by track ID
+	tracks map[string]*track
 }
 
-func New(requestType types.RequestType, recorder Recorder) *Watchdog {
+func New(requestType types.RequestType, recorder Recorder, opts Options) *Watchdog {
 	return &Watchdog{
 		requestType:  string(requestType),
 		recorder:     recorder,
+		opts:         opts,
 		now:          time.Now,
 		threshold:    stallThreshold,
 		interval:     checkInterval,
 		done:         make(chan struct{}),
 		destinations: make(map[*Destination]struct{}),
-		tracks:       make(map[string]bool),
+		tracks:       make(map[string]*track),
 	}
 }
 
@@ -147,42 +195,35 @@ func New(requestType types.RequestType, recorder Recorder) *Watchdog {
 // pipeline is playing, otherwise from the moment it does. After the watchdog
 // has stopped, the destination is not registered.
 func (w *Watchdog) Attach(kind types.EgressType, name string) *Destination {
-	d := &Destination{kind: kind, name: name, now: w.now}
+	d := &Destination{w: w, kind: kind, name: name}
 
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.state == stateStopped {
-		w.mu.Unlock()
 		return d
 	}
-	counted := w.state == stateRunning
-	if counted {
+	if w.state == stateRunning {
 		d.clockStart = w.now()
 		d.counted = true
-	}
-	w.destinations[d] = struct{}{}
-	w.mu.Unlock()
-
-	if counted {
 		w.recorder.DestinationAttached(w.requestType, string(kind))
 	}
+	w.destinations[d] = struct{}{}
 	return d
 }
 
 // Detach unregisters a destination, ending its stall if one is open.
 func (w *Watchdog) Detach(d *Destination) {
 	w.mu.Lock()
-	events, counted := w.detachLocked(d, w.now())
+	events := w.detachLocked(d, w.now())
 	w.mu.Unlock()
 
-	w.record(events)
-	if counted {
-		w.recorder.DestinationDetached(w.requestType, string(d.kind))
-	}
+	w.log(events)
 }
 
-func (w *Watchdog) detachLocked(d *Destination, now time.Time) ([]event, bool) {
+// detachLocked removes a destination and records the end of its stall and its detach.
+func (w *Watchdog) detachLocked(d *Destination, now time.Time) []event {
 	if _, ok := w.destinations[d]; !ok {
-		return nil, false
+		return nil
 	}
 	delete(w.destinations, d)
 
@@ -190,7 +231,11 @@ func (w *Watchdog) detachLocked(d *Destination, now time.Time) ([]event, bool) {
 	if e, ok := d.closeStall(now); ok {
 		events = append(events, e)
 	}
-	return events, d.counted
+	w.recordLocked(events)
+	if d.counted {
+		w.recorder.DestinationDetached(w.requestType, string(d.kind))
+	}
+	return events
 }
 
 // Watch starts checking once playing closes and stops when eos or stopped
@@ -255,22 +300,16 @@ func (w *Watchdog) Close() {
 
 func (w *Watchdog) start() {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.state != stateIdle {
-		w.mu.Unlock()
 		return
 	}
 	w.state = stateRunning
 	now := w.now()
-	kinds := make([]types.EgressType, 0, len(w.destinations))
 	for d := range w.destinations {
 		d.clockStart = now
 		d.counted = true
-		kinds = append(kinds, d.kind)
-	}
-	w.mu.Unlock()
-
-	for _, kind := range kinds {
-		w.recorder.DestinationAttached(w.requestType, string(kind))
+		w.recorder.DestinationAttached(w.requestType, string(d.kind))
 	}
 }
 
@@ -283,132 +322,230 @@ func (w *Watchdog) stop() {
 	w.state = stateStopped
 	now := w.now()
 	var events []event
-	var detached []types.EgressType
 	for d := range w.destinations {
-		ended, counted := w.detachLocked(d, now)
-		events = append(events, ended...)
-		if counted {
-			detached = append(detached, d.kind)
-		}
+		events = append(events, w.detachLocked(d, now)...)
 	}
 	w.mu.Unlock()
 
-	w.record(events)
-	for _, kind := range detached {
-		w.recorder.DestinationDetached(w.requestType, string(kind))
-	}
+	w.log(events)
 }
 
-// check evaluates every destination and records the stalls that started or ended.
+// check evaluates every destination and reports the stalls that started or ended.
 func (w *Watchdog) check() []event {
 	w.mu.Lock()
-	if w.state != stateRunning || w.paused {
+	if w.state != stateRunning {
 		w.mu.Unlock()
 		return nil
 	}
 	now := w.now()
 	var events []event
 	for d := range w.destinations {
-		last := d.lastProgress()
+		last, quietInput, exempt := w.progressLocked(d)
 		if d.stalled() {
-			if last.After(d.stallStart) {
+			if exempt {
+				e, _ := d.closeStall(now)
+				events = append(events, e)
+			} else if last.After(d.stallStart) {
 				events = append(events, event{kind: d.kind, name: d.name, recovered: true, stalledFor: last.Sub(d.stallStart)})
 				d.stallStart = time.Time{}
 			}
 			continue
 		}
+		if exempt {
+			continue
+		}
 		if quiet := now.Sub(last); quiet >= w.threshold {
 			d.stallStart = last
-			events = append(events, event{kind: d.kind, name: d.name, started: true, stalledFor: quiet})
+			e := event{kind: d.kind, name: d.name, started: true, stalledFor: quiet}
+			if len(d.inputs) > 1 {
+				e.input = quietInput
+			}
+			events = append(events, e)
 		}
 	}
+	w.recordLocked(events)
 	w.mu.Unlock()
 
-	w.record(events)
+	if len(events) > 0 && w.opts.Position != nil {
+		if position, ok := w.opts.Position(); ok {
+			for i := range events {
+				events[i].position, events[i].hasPosition = position, true
+			}
+		}
+	}
+	w.log(events)
 	return events
 }
 
-func (w *Watchdog) record(events []event) {
+// progressLocked returns when the destination last made progress: the least
+// recent delivery among the inputs that have to be fed, and that input's
+// name. exempt is true when none of its inputs has to be fed, so it cannot be
+// stalled. A destination that has not been linked yet has made no progress.
+func (w *Watchdog) progressLocked(d *Destination) (last time.Time, quietInput string, exempt bool) {
+	if !d.linked {
+		return d.clockStart, "", false
+	}
+	found := false
+	for _, in := range d.inputs {
+		if w.exemptLocked(in.name) {
+			continue
+		}
+		if t := d.lastDelivery(in); !found || t.Before(last) {
+			last, quietInput = t, in.name
+		}
+		found = true
+	}
+	return last, quietInput, !found
+}
+
+// exemptLocked reports whether an input does not have to be fed: tracks have
+// been reported for it and none of them is active.
+func (w *Watchdog) exemptLocked(input string) bool {
+	reported := false
+	for _, t := range w.tracks {
+		if t.input != input {
+			continue
+		}
+		if t.active {
+			return false
+		}
+		reported = true
+	}
+	return reported
+}
+
+// recordLocked counts stall starts and ends while the lock that decided them is held, so the counts are never
+// seen out of order.
+func (w *Watchdog) recordLocked(events []event) {
 	for _, e := range events {
 		if e.started {
 			w.recorder.ProductionStallStarted(w.requestType, string(e.kind))
-			logger.Warnw("production stalled", nil,
-				"outputKind", e.kind,
-				"destination", e.name,
-				"stalledFor", e.stalledFor,
-				"requestType", w.requestType,
-			)
 		} else {
 			w.recorder.ProductionStallEnded(w.requestType, string(e.kind), e.stalledFor)
-			msg := "production stall closed"
-			if e.recovered {
-				msg = "production resumed"
-			}
-			logger.Infow(msg,
-				"outputKind", e.kind,
-				"destination", e.name,
-				"stalledFor", e.stalledFor,
-				"requestType", w.requestType,
-			)
 		}
 	}
 }
 
-// TrackAdded reports a source track. A pipeline whose output is a copy of its
-// input reports its tracks so that quiet input is not read as a stall.
-func (w *Watchdog) TrackAdded(trackID string) {
-	w.mu.Lock()
-	if _, ok := w.tracks[trackID]; !ok {
-		w.tracks[trackID] = true
+func (w *Watchdog) log(events []event) {
+	for _, e := range events {
+		fields := []any{
+			"outputKind", e.kind,
+			"destination", e.name,
+			"stalledFor", e.stalledFor,
+			"requestType", w.requestType,
+		}
+		if e.input != "" {
+			fields = append(fields, "input", e.input)
+		}
+		if e.hasPosition {
+			fields = append(fields, "position", e.position)
+		}
+		switch {
+		case e.started:
+			logger.Warnw("production stalled", nil, fields...)
+		case e.recovered:
+			logger.Infow("production resumed", fields...)
+		default:
+			logger.Infow("production stall closed", fields...)
+		}
 	}
-	events := w.updatePausedLocked()
+}
+
+// TrackAdded reports a source track and the name of the input its media
+// arrives on. A pipeline that copies its tracks reports them, since it has
+// nothing to deliver for a track that is quiet.
+func (w *Watchdog) TrackAdded(trackID, input string) {
+	w.mu.Lock()
+	wasExempt := w.exemptLocked(input)
+	w.trackLocked(trackID).input = input
+	events := w.exemptionChangedLocked(input, wasExempt)
 	w.mu.Unlock()
 
-	w.record(events)
+	w.log(events)
 }
 
 // SetTrackActive reports a source track going quiet (muted, or sending nothing) or resuming.
 func (w *Watchdog) SetTrackActive(trackID string, active bool) {
 	w.mu.Lock()
-	w.tracks[trackID] = active
-	events := w.updatePausedLocked()
+	t := w.trackLocked(trackID)
+	wasExempt := w.exemptLocked(t.input)
+	t.active = active
+	events := w.exemptionChangedLocked(t.input, wasExempt)
 	w.mu.Unlock()
 
-	w.record(events)
+	w.log(events)
 }
 
+// TrackRemoved reports a source track leaving. An input that carried only
+// that track goes with it; an input shared by its kind stays, exempt.
 func (w *Watchdog) TrackRemoved(trackID string) {
 	w.mu.Lock()
-	delete(w.tracks, trackID)
-	events := w.updatePausedLocked()
+	t, ok := w.tracks[trackID]
+	if !ok {
+		w.mu.Unlock()
+		return
+	}
+	var events []event
+	if t.input == trackID {
+		delete(w.tracks, trackID)
+		for d := range w.destinations {
+			d.inputs = slices.DeleteFunc(d.inputs, func(in *input) bool { return in.name == trackID })
+		}
+		events = w.closeResolvedLocked(w.now())
+	} else {
+		wasExempt := w.exemptLocked(t.input)
+		t.active = false
+		events = w.exemptionChangedLocked(t.input, wasExempt)
+	}
 	w.mu.Unlock()
 
-	w.record(events)
+	w.log(events)
 }
 
-// updatePausedLocked pauses the clocks while no reported track is active. Pausing closes every open stall, since
-// quiet input from then on is not a stall; resuming restarts every clock.
-func (w *Watchdog) updatePausedLocked() []event {
-	paused := true
-	for _, active := range w.tracks {
-		if active {
-			paused = false
-			break
-		}
+// trackLocked returns the track's entry. A track reported for the first time is active.
+func (w *Watchdog) trackLocked(trackID string) *track {
+	t, ok := w.tracks[trackID]
+	if !ok {
+		t = &track{active: true}
+		w.tracks[trackID] = t
 	}
-	if paused == w.paused {
+	return t
+}
+
+// exemptionChangedLocked follows up a track change on its input. An input
+// that has to be fed again is measured from now; an input that no longer has
+// to be fed ends the stalls it alone was causing.
+func (w *Watchdog) exemptionChangedLocked(name string, wasExempt bool) []event {
+	isExempt := w.exemptLocked(name)
+	if isExempt == wasExempt {
 		return nil
 	}
-	w.paused = paused
-
 	now := w.now()
+	if isExempt {
+		return w.closeResolvedLocked(now)
+	}
+	for d := range w.destinations {
+		for _, in := range d.inputs {
+			if in.name == name {
+				in.since = now
+			}
+		}
+	}
+	return nil
+}
+
+// closeResolvedLocked ends the stalls that no input which has to be fed is causing any more.
+func (w *Watchdog) closeResolvedLocked(now time.Time) []event {
 	var events []event
 	for d := range w.destinations {
-		if !paused {
-			d.clockStart = now
-		} else if e, ok := d.closeStall(now); ok {
+		if !d.stalled() {
+			continue
+		}
+		if last, _, exempt := w.progressLocked(d); exempt || last.After(d.stallStart) {
+			e, _ := d.closeStall(now)
 			events = append(events, e)
 		}
 	}
+	w.recordLocked(events)
 	return events
 }
