@@ -160,7 +160,7 @@ type videoGapHarness struct {
 // newSelectorGapHarness builds the video bin of a non-live, non-composited pipeline with one track and a filler the
 // test never feeds, whose decoded output a raw video sink pulls in place of the encoder
 func newSelectorGapHarness(t *testing.T, codec gapTestCodec) *videoGapHarness {
-	p, err := gstreamer.NewPipeline("selector_gap_test", 0, &gstreamer.Callbacks{})
+	p, err := gstreamer.NewPipeline("selector_gap_test", 0, false, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 
 	srcEl, err := gst.NewElement("appsrc")
@@ -196,7 +196,7 @@ func newSelectorGapHarness(t *testing.T, codec gapTestCodec) *videoGapHarness {
 // newVideoGapHarness builds a compositor input: buildVideoAppSrcBin's decoder for a non-live compositing
 // pipeline, then videorate and caps into a non-live compositor
 func newVideoGapHarness(t *testing.T, codec gapTestCodec) *videoGapHarness {
-	p, err := gstreamer.NewPipeline("video_gap_test", 0, &gstreamer.Callbacks{})
+	p, err := gstreamer.NewPipeline("video_gap_test", 0, false, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 
 	srcEl, err := gst.NewElement("appsrc")
