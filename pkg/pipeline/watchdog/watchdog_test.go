@@ -400,6 +400,46 @@ func TestInactiveTrackExemptsItsInput(t *testing.T) {
 	})
 }
 
+// An input linked while the pipeline is playing is measured from the moment it is linked, however long its
+// destination has been running.
+func TestInputLinkedWhilePlaying(t *testing.T) {
+	h := newHarness(types.RequestTypeMedia)
+	d := h.Attach(types.EgressTypeFile, "mcap")
+	h.TrackAdded("TR_alice", "TR_alice")
+	alice := d.Input("TR_alice")
+	h.start()
+
+	for s := 0; s < 60; s++ {
+		h.advance(1)
+		alice()
+		require.Empty(t, h.check())
+	}
+
+	h.TrackAdded("TR_bob", "TR_bob")
+	bob := d.Input("TR_bob")
+	require.Empty(t, h.check(), "bob has the threshold to deliver his first buffer")
+
+	h.advance(9)
+	alice()
+	require.Empty(t, h.check())
+
+	h.advance(1)
+	alice()
+	events := h.check()
+	require.Len(t, events, 1)
+	require.True(t, events[0].started)
+	require.Equal(t, "TR_bob", events[0].input)
+	require.Equal(t, 10*time.Second, events[0].stalledFor)
+
+	bob()
+	h.advance(1)
+	alice()
+	events = h.check()
+	require.Len(t, events, 1)
+	require.True(t, events[0].recovered)
+	require.Equal(t, 10*time.Second, events[0].stalledFor, "measured from the link")
+}
+
 // A passthrough pipeline carries a track through the bin of its kind, which stays when the track leaves.
 func TestInactiveTrackExemptsItsKindsBin(t *testing.T) {
 	h := newHarness(types.RequestTypeTrack)

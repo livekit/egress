@@ -71,7 +71,7 @@ type input struct {
 	name       string
 	progressAt atomic.Int64
 
-	// since is when the input last started having to be fed; guarded by Watchdog.mu
+	// since is when the input was registered or last started having to be fed; guarded by Watchdog.mu
 	since time.Time
 }
 
@@ -101,13 +101,13 @@ type Destination struct {
 // and is safe to call from any thread. Input is passed to a bin as its
 // gstreamer.InputFunc.
 func (d *Destination) Input(srcBin string) func() {
-	in := &input{name: srcBin}
+	now := d.w.now
+	in := &input{name: srcBin, since: now()}
 	d.w.mu.Lock()
 	d.inputs = append(d.inputs, in)
 	d.linked = true
 	d.w.mu.Unlock()
 
-	now := d.w.now
 	return func() {
 		in.progressAt.Store(now().UnixNano())
 	}
