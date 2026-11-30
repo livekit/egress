@@ -851,14 +851,16 @@ func (s *SDKSource) onTrackUnpublished(pub *lksdk.RemoteTrackPublication, _ *lks
 	if pub.SID() != s.singleTrackID {
 		return
 	}
-	// a subscribed track ends the egress from doCleanup once its writer drains
 	s.workersMu.RLock()
-	_, subscribed := s.workers[pub.SID()]
+	_, hasWorker := s.workers[pub.SID()]
 	s.workersMu.RUnlock()
-	if !subscribed {
-		logger.Debugw("track unpublished", "trackID", pub.SID())
-		s.finished()
+	if hasWorker {
+		// queued behind any unsubscribe, so the writer drains before the egress ends
+		s.submitOp(pub.SID(), Operation{Type: OpUnpublished})
+		return
 	}
+	logger.Debugw("track unpublished", "trackID", pub.SID())
+	s.finished()
 }
 
 func (s *SDKSource) onParticipantDisconnected(rp *lksdk.RemoteParticipant) {

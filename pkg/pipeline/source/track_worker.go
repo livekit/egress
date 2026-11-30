@@ -69,6 +69,7 @@ const (
 	OpPlaying                       // GStreamer pipeline is playing
 	OpSetTimeProvider               // set time provider for PTS calculation
 	OpClose                         // shutdown, drain and exit worker
+	OpUnpublished                   // single-track target unpublished, end once no writer remains
 )
 
 func (o OpType) String() string {
@@ -85,6 +86,8 @@ func (o OpType) String() string {
 		return "SetTimeProvider"
 	case OpClose:
 		return "Close"
+	case OpUnpublished:
+		return "Unpublished"
 	default:
 		return "Unknown"
 	}
@@ -356,6 +359,9 @@ func (s *SDKSource) processIdleOp(w *trackWorker, trackID string, state *workerS
 		logger.Warnw("invalid op in IDLE", nil, "trackID", trackID, "op", op.Type.String(), "generation", op.Generation)
 	case OpClose:
 		return true
+	case OpUnpublished:
+		logger.Debugw("track unpublished", "trackID", trackID)
+		s.finished()
 	case OpSetTimeProvider, OpUnsubscribe, OpFinished:
 		logger.Warnw("invalid op in IDLE", nil, "trackID", trackID, "op", op.Type.String())
 	}
