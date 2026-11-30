@@ -196,7 +196,7 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 }
 
 func (c *Controller) BuildPipeline() error {
-	p, err := gstreamer.NewPipeline(pipelineName, c.Latency.PipelineLatency, c.callbacks)
+	p, err := gstreamer.NewPipeline(pipelineName, c.Latency.PipelineLatency, c.Live, c.callbacks)
 	if err != nil {
 		return errors.ErrGstPipelineError(err)
 	}

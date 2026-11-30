@@ -57,7 +57,7 @@ func TestNonLiveAudioMixingRequiresFiller(t *testing.T) {
 	// without a filler a non-live mixer would stop at the last track's end and output nothing before the first, so
 	// the audio bin refuses it
 	initGStreamer(t)
-	p, err := gstreamer.NewPipeline("no_audio_filler_test", 0, &gstreamer.Callbacks{})
+	p, err := gstreamer.NewPipeline("no_audio_filler_test", 0, false, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 	conf := &config.PipelineConfig{Live: false}
 	conf.SourceType = types.SourceTypeSDK
@@ -84,7 +84,7 @@ type audioFillerHarness struct {
 // newAudioFillerHarness builds the audio bin of a non-live raw audio pipeline whose filler is an appsrc the test sends
 // GAPs to, with one PCMU track when withTrack is set, and an appsink in place of the encoder
 func newAudioFillerHarness(t *testing.T, withTrack bool) *audioFillerHarness {
-	p, err := gstreamer.NewPipeline("audio_filler_test", 0, &gstreamer.Callbacks{})
+	p, err := gstreamer.NewPipeline("audio_filler_test", 0, false, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 
 	fillerEl, err := gst.NewElement("appsrc")

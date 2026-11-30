@@ -84,7 +84,7 @@ func buildSelectorHarness(t *testing.T, withEncoderQueue bool) *selectorHarness 
 	conf.Latency.PipelineLatency = 3 * time.Second
 	conf.Width, conf.Height, conf.Framerate = 16, 16, 30
 
-	holder, err := gstreamer.NewPipeline("selector_test_holder", 0, &gstreamer.Callbacks{})
+	holder, err := gstreamer.NewPipeline("selector_test_holder", 0, true, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 
 	selector, err := gst.NewElement("input-selector")

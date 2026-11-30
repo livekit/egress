@@ -46,7 +46,7 @@ func newSinkRemovalFixture(t *testing.T, sinkNames ...string) *sinkRemovalFixtur
 		f.mu.Unlock()
 	})
 
-	p, err := NewPipeline("sink-removal-test", 0, callbacks)
+	p, err := NewPipeline("sink-removal-test", 0, true, callbacks)
 	require.NoError(t, err)
 	f.pipeline = p
 
