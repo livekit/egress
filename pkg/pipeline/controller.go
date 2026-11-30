@@ -719,7 +719,6 @@ func (c *Controller) Close() {
 	}
 
 	if !duplicateIdentity {
-		// the writers' stats files are complete once the writers have finished
 		if sdkSrc, ok := c.src.(*source.SDKSource); ok {
 			sdkSrc.FinishWriters()
 		}
