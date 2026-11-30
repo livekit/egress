@@ -109,7 +109,7 @@ type AppWriter struct {
 	opusPassthrough  bool
 	videoPassthrough bool // set once the pipeline is playing
 	gapFiller        OpusGapFiller
-	rtpFiller        *RTPGapFiller // set when the tempo pacer resamples this track
+	rtpFiller        *RTPGapFiller // set on decoded audio tracks
 
 	lastPTS              time.Duration
 	lastPipelineCheckPTS time.Duration
@@ -220,14 +220,14 @@ func NewAppWriter(
 	case types.MimeTypeOpus:
 		depacketizer = &codecs.OpusPacket{}
 		w.translator = NewNullTranslator()
-		if w.shouldHandleDiscontinuity() {
+		if w.shouldFillGaps() {
 			w.rtpFiller = NewRTPGapFiller(ts.MimeType, ts.ClockRate)
 		}
 
 	case types.MimeTypePCMU, types.MimeTypePCMA:
 		depacketizer = &G711Packet{}
 		w.translator = NewNullTranslator()
-		if w.shouldHandleDiscontinuity() {
+		if w.shouldFillGaps() {
 			w.rtpFiller = NewRTPGapFiller(ts.MimeType, ts.ClockRate)
 		}
 
@@ -1010,6 +1010,14 @@ func (w *AppWriter) updateDrift(drift time.Duration) {
 			break
 		}
 	}
+}
+
+// shouldFillGaps reports whether loss and DTX pauses are concealed before decoding. A
+// sequence gap would otherwise reach the decoded chain as a discontinuity, and
+// audioresample re-anchors to the PTS there, turning the synchronizer's pending sender
+// report offset into a shift of the audio against video (livekit/egress#1530).
+func (w *AppWriter) shouldFillGaps() bool {
+	return w.track.Kind() == webrtc.RTPCodecTypeAudio && !w.opusPassthrough
 }
 
 func (w *AppWriter) shouldHandleDiscontinuity() bool {
