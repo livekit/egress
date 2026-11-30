@@ -299,10 +299,8 @@ func (s *SDKSource) joinRoom() error {
 		if s.events != nil || s.singleTrackID != "" {
 			cb.OnTrackUnpublished = s.onTrackUnpublished
 		}
-		if s.events != nil || s.sourceIdentity != "" {
-			cb.OnParticipantDisconnected = s.onMediaParticipantDisconnected
-		}
 		if s.events != nil || s.sourceIdentity != "" || s.singleTrackID != "" {
+			cb.OnParticipantDisconnected = s.onMediaParticipantDisconnected
 			cb.OnReconnecting = s.onReconnecting
 			cb.OnReconnected = s.onReconnected
 		}
@@ -850,7 +848,14 @@ func (s *SDKSource) onTrackUnpublished(pub *lksdk.RemoteTrackPublication, _ *lks
 	if s.events != nil {
 		s.events.trackUnpublished(pub.SID())
 	}
-	if pub.SID() == s.singleTrackID {
+	if pub.SID() != s.singleTrackID {
+		return
+	}
+	// a subscribed track ends the egress from doCleanup once its writer drains
+	s.workersMu.RLock()
+	_, subscribed := s.workers[pub.SID()]
+	s.workersMu.RUnlock()
+	if !subscribed {
 		logger.Debugw("track unpublished", "trackID", pub.SID())
 		s.finished()
 	}
@@ -883,12 +888,18 @@ func (s *SDKSource) onMediaParticipantDisconnected(rp *lksdk.RemoteParticipant) 
 	if s.events != nil {
 		s.syncRoomEvents(rp.Identity(), rp.DisconnectReason())
 	}
-	if rp.Identity() != s.sourceIdentity {
+	room := s.room.Load()
+	if room == nil {
 		return
 	}
 	// this runs on its own goroutine, so the participant may already have rejoined or been restored by a restart
-	if room := s.room.Load(); room != nil && room.GetParticipantByIdentity(s.sourceIdentity) == nil {
+	if rp.Identity() == s.sourceIdentity && room.GetParticipantByIdentity(s.sourceIdentity) == nil {
 		logger.Debugw("participant disconnected")
+		s.finished()
+	}
+	// a target that never sent media has no writer to end the egress, and a disconnect fires no unpublish
+	if s.singleTrackID != "" && s.initialized.IsBroken() && !isPublished(room, s.singleTrackID) {
+		logger.Debugw("track publisher disconnected", "trackID", s.singleTrackID)
 		s.finished()
 	}
 }
