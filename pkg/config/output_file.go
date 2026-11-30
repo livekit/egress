@@ -120,6 +120,9 @@ func (p *PipelineConfig) getFilenameInfo() (string, map[string]string) {
 		if id := p.SingleTrackID(); id != "" {
 			return id, replacements
 		}
+		if p.RequestType == types.RequestTypeMedia && p.Identity != "" {
+			return strings.ReplaceAll(p.Identity, "/", "_"), replacements
+		}
 		return strings.ReplaceAll(p.Info.RoomName, "/", "_"), replacements
 	}
 

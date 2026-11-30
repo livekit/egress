@@ -366,8 +366,15 @@ func (s *SDKSource) joinRoom() error {
 			s.filenameReplacements["{room_name}"] = room.Name()
 			s.mu.Unlock()
 		}
+		if s.sourceIdentity != "" {
+			s.mu.Lock()
+			s.filenameReplacements["{publisher_identity}"] = s.sourceIdentity
+			s.mu.Unlock()
+		}
 		if s.singleTrackID != "" {
 			fileIdentifier = s.singleTrackID
+		} else if s.sourceIdentity != "" {
+			fileIdentifier = s.sourceIdentity
 		} else if s.Passthrough {
 			fileIdentifier = s.TrackID
 		} else if s.Info.RoomName != "" {
