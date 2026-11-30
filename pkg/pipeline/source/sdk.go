@@ -371,16 +371,18 @@ func (s *SDKSource) joinRoom() error {
 			s.filenameReplacements["{publisher_identity}"] = s.sourceIdentity
 			s.mu.Unlock()
 		}
+		roomName := s.Info.RoomName
+		if roomName == "" {
+			roomName = room.Name()
+		}
 		if s.singleTrackID != "" {
 			fileIdentifier = s.singleTrackID
 		} else if s.sourceIdentity != "" {
-			fileIdentifier = s.sourceIdentity
+			fileIdentifier = roomName + "-" + s.sourceIdentity
 		} else if s.Passthrough {
 			fileIdentifier = s.TrackID
-		} else if s.Info.RoomName != "" {
-			fileIdentifier = s.Info.RoomName
 		} else {
-			fileIdentifier = room.Name()
+			fileIdentifier = roomName
 		}
 		w, h, err = s.awaitMediaTracks()
 	}

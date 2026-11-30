@@ -121,7 +121,9 @@ func (p *PipelineConfig) getFilenameInfo() (string, map[string]string) {
 			return id, replacements
 		}
 		if p.RequestType == types.RequestTypeMedia && p.Identity != "" {
-			return strings.ReplaceAll(p.Identity, "/", "_"), replacements
+			replacements["{publisher_identity}"] = p.Identity
+			// identities are only unique within a room
+			return strings.ReplaceAll(p.Info.RoomName+"-"+p.Identity, "/", "_"), replacements
 		}
 		return strings.ReplaceAll(p.Info.RoomName, "/", "_"), replacements
 	}
