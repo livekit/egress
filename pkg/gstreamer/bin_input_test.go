@@ -37,7 +37,7 @@ func newInputHookFixture(t *testing.T, sinks map[string][]*gst.Element) *inputHo
 
 	callbacks := &Callbacks{}
 	callbacks.SetOnError(func(error) {})
-	p, err := NewPipeline("input-hook-test", 0, callbacks)
+	p, err := NewPipeline("input-hook-test", 0, true, callbacks)
 	require.NoError(t, err)
 
 	src := p.NewBin("source")
