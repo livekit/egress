@@ -128,6 +128,23 @@ func (p *PipelineConfig) MatchesMediaData(trackID, trackName, identity string) b
 	return p.DataSelection != nil && p.DataSelection.Includes(trackID, trackName, identity, lksdk.ParticipantStandard)
 }
 
+// SingleTrackID is the ID of the only track a media request selects, or "" when it selects any other set
+func (p *PipelineConfig) SingleTrackID() string {
+	if p.RequestType != types.RequestTypeMedia || p.DataSelection != nil || p.VideoSelection != nil || p.CaptureAudioAll {
+		return ""
+	}
+	if p.VideoTrackID != "" {
+		if len(p.AudioRoutes) > 0 {
+			return ""
+		}
+		return p.VideoTrackID
+	}
+	if p.Identity != "" || len(p.AudioRoutes) != 1 {
+		return ""
+	}
+	return p.AudioRoutes[0].Match.TrackID
+}
+
 func (p *PipelineConfig) selectsMediaVideo(ti *livekit.TrackInfo, identity string, kind lksdk.ParticipantKind) bool {
 	if p.VideoSelection != nil {
 		return p.VideoSelection.Includes(ti.Sid, ti.Name, identity, kind)

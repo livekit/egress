@@ -117,6 +117,9 @@ func (p *PipelineConfig) getFilenameInfo() (string, map[string]string) {
 		replacements["{room_id}"] = p.Info.RoomId
 		replacements["{time}"] = now.Format("2006-01-02T150405")
 		replacements["{utc}"] = utc
+		if id := p.SingleTrackID(); id != "" {
+			return id, replacements
+		}
 		return strings.ReplaceAll(p.Info.RoomName, "/", "_"), replacements
 	}
 

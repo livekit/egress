@@ -99,6 +99,7 @@ type Operation struct {
 	Generation        uint64
 	TimeProvider      gstreamer.TimeProvider
 	ResultChan        chan<- subscriptionResult // for init coordination (nil after init)
+	Restarting        bool
 }
 
 // workerState holds the mutable state for a single track worker.
@@ -391,19 +392,19 @@ func (s *SDKSource) processActiveOp(_ *trackWorker, trackID string, state *worke
 
 	case OpUnsubscribe:
 		state.state = TrackStateCleaning
-		s.startCleanup(trackID, state)
+		s.startCleanup(trackID, state, op.Restarting)
 
 	case OpFinished:
 		// StreamStopped - immediate cleanup
 		state.state = TrackStateCleaning
-		s.doCleanup(trackID, state)
+		s.doCleanup(trackID, state, false)
 	}
 	return false
 }
 
 // Cleanup functions
 
-func (s *SDKSource) startCleanup(trackID string, state *workerState) {
+func (s *SDKSource) startCleanup(trackID string, state *workerState, restarting bool) {
 	writer := state.writer
 	writer.OnUnsubscribed()
 
@@ -416,10 +417,10 @@ func (s *SDKSource) startCleanup(trackID string, state *workerState) {
 		writer.Drain(false)
 	}
 
-	s.doCleanup(trackID, state)
+	s.doCleanup(trackID, state, restarting)
 }
 
-func (s *SDKSource) doCleanup(trackID string, state *workerState) {
+func (s *SDKSource) doCleanup(trackID string, state *workerState, restarting bool) {
 	writer := state.writer
 	if writer == nil {
 		// Already cleaned up (defensive guard for future code paths)
@@ -430,7 +431,7 @@ func (s *SDKSource) doCleanup(trackID string, state *workerState) {
 
 	// Blocking cleanup - only affects this track's worker
 	active := s.active.Dec()
-	shouldContinue := !s.Passthrough &&
+	shouldContinue := !s.Passthrough && (s.singleTrackID == "" || restarting) &&
 		(s.RequestType == types.RequestTypeParticipant ||
 			s.RequestType == types.RequestTypeRoomComposite ||
 			s.RequestType == types.RequestTypeTemplate ||
