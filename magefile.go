@@ -34,7 +34,7 @@ import (
 const (
 	gstVersionFile  = ".gst-version"
 	libniceVersion  = "0.1.21"
-	chromiumVersion = "158.0.8127.36"
+	chromiumVersion = "158.0.8127.88"
 	dockerBuild     = "docker build"
 	dockerBuildX    = "docker buildx build --push --platform linux/amd64,linux/arm64"
 )
