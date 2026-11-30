@@ -241,6 +241,39 @@ func TestOneQuietInputStallsTheDestination(t *testing.T) {
 	require.Equal(t, 30*time.Second, events[0].stalledFor, "measured on the input that went quiet")
 }
 
+// A stall stays open for as long as any input that has to be fed is overdue, whichever input that is. The input
+// that started it delivering again does not end it while another one has gone quiet.
+func TestStallOutlastsTheInputThatStartedIt(t *testing.T) {
+	h := newHarness(types.RequestTypeRoomComposite)
+	d := h.Attach(types.EgressTypeFile, "mp4")
+	audio, video := d.Input("audio"), d.Input("video")
+	h.start()
+
+	h.advance(5)
+	video()
+	h.advance(5)
+	events := h.check()
+	require.Len(t, events, 1)
+	require.True(t, events[0].started)
+	require.Equal(t, "audio", events[0].input)
+
+	h.advance(10)
+	audio()
+	require.Empty(t, h.check(), "video has been quiet for 15 seconds")
+
+	h.advance(10)
+	audio()
+	video()
+	events = h.check()
+	require.Len(t, events, 1)
+	require.True(t, events[0].recovered)
+	require.Equal(t, 30*time.Second, events[0].stalledFor, "one stall from the first quiet input to the last")
+
+	_, _, started, ended := h.r.counts()
+	require.Equal(t, 1, started)
+	require.Equal(t, 1, ended)
+}
+
 // A pipeline that copies its tracks reports them. The input of a track that is inactive does not have to be fed,
 // while the input of an active track still does.
 func TestInactiveTrackExemptsItsInput(t *testing.T) {
@@ -318,6 +351,27 @@ func TestInactiveTrackExemptsItsInput(t *testing.T) {
 		h.advance(300)
 		alice()
 		require.Empty(t, h.check(), "the closed stall has no second end")
+	})
+
+	t.Run("a stall outlasts its track going quiet while another active track is overdue", func(t *testing.T) {
+		h, alice, _ := newRecording()
+		h.advance(5)
+		alice()
+		h.advance(5)
+		events := h.check()
+		require.Len(t, events, 1)
+		require.Equal(t, "TR_bob", events[0].input)
+
+		h.advance(10)
+		h.SetTrackActive("TR_bob", false)
+		_, _, started, ended := h.r.counts()
+		require.Equal(t, 1, started)
+		require.Equal(t, 0, ended, "alice has been quiet for 15 seconds")
+		require.Empty(t, h.check())
+
+		h.advance(5)
+		h.SetTrackActive("TR_alice", false)
+		require.Equal(t, []time.Duration{25 * time.Second}, h.r.durations)
 	})
 
 	t.Run("a mute reported before the track is applied once the track is", func(t *testing.T) {

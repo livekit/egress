@@ -341,22 +341,20 @@ func (w *Watchdog) check() []event {
 	var events []event
 	for d := range w.destinations {
 		last, quietInput, exempt := w.progressLocked(d)
+		overdue := !exempt && now.Sub(last) >= w.threshold
 		if d.stalled() {
 			if exempt {
 				e, _ := d.closeStall(now)
 				events = append(events, e)
-			} else if last.After(d.stallStart) {
+			} else if !overdue {
 				events = append(events, event{kind: d.kind, name: d.name, recovered: true, stalledFor: last.Sub(d.stallStart)})
 				d.stallStart = time.Time{}
 			}
 			continue
 		}
-		if exempt {
-			continue
-		}
-		if quiet := now.Sub(last); quiet >= w.threshold {
+		if overdue {
 			d.stallStart = last
-			e := event{kind: d.kind, name: d.name, started: true, stalledFor: quiet}
+			e := event{kind: d.kind, name: d.name, started: true, stalledFor: now.Sub(last)}
 			if len(d.inputs) > 1 {
 				e.input = quietInput
 			}
@@ -541,7 +539,7 @@ func (w *Watchdog) closeResolvedLocked(now time.Time) []event {
 		if !d.stalled() {
 			continue
 		}
-		if last, _, exempt := w.progressLocked(d); exempt || last.After(d.stallStart) {
+		if last, _, exempt := w.progressLocked(d); exempt || now.Sub(last) < w.threshold {
 			e, _ := d.closeStall(now)
 			events = append(events, e)
 		}
