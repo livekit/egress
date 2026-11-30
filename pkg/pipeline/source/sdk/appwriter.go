@@ -76,6 +76,7 @@ type AppWriter struct {
 
 	logger    logger.Logger
 	csvLogger *logging.CSVLogger[logging.TrackStats]
+	statsDone chan struct{} // closed when logStats returns
 	drift     atomic.Duration
 	maxDrift  atomic.Duration
 
@@ -191,6 +192,7 @@ func NewAppWriter(
 			logger.Errorw("failed to create csv logger", err)
 		} else {
 			w.csvLogger = csvLogger
+			w.statsDone = make(chan struct{})
 		}
 	}
 
@@ -339,6 +341,9 @@ func (w *AppWriter) start() {
 
 	w.logger.Infow("writer finished", "stats", w.getStats(), "requestType", w.conf.RequestType)
 	if w.csvLogger != nil {
+		// the stats file is complete and closed before finished breaks
+		<-w.statsDone
+		w.csvLogger.Write(w.getStats())
 		w.csvLogger.Close()
 	}
 
@@ -956,7 +961,10 @@ func (w *AppWriter) Finished() <-chan struct{} {
 	return w.finished.Watch()
 }
 
+// logStats writes a stats row every 10 seconds until the stream ends. start writes the last row.
 func (w *AppWriter) logStats() {
+	defer close(w.statsDone)
+
 	ended := w.endStreamSignaled.Watch()
 	ticker := time.NewTicker(time.Second * 10)
 	defer ticker.Stop()
@@ -964,9 +972,6 @@ func (w *AppWriter) logStats() {
 	for {
 		select {
 		case <-ended:
-			stats := w.getStats()
-			w.csvLogger.Write(stats)
-			w.csvLogger.Close()
 			return
 
 		case <-ticker.C:

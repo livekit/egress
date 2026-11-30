@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-gst/go-gst/gst"
 	"github.com/go-gst/go-gst/gst/app"
@@ -516,12 +517,55 @@ func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.Tra
 	if err != nil {
 		return nil, nil, err
 	}
+	s.trackWriter(writer)
 
 	if tp := s.timeProvider.Load(); tp != nil {
 		writer.SetTimeProvider(*tp)
 	}
 
 	return writer, ts, nil
+}
+
+// trackWriter keeps w in the set of running writers until it finishes.
+func (s *SDKSource) trackWriter(w *sdk.AppWriter) {
+	s.writersMu.Lock()
+	if s.writers == nil {
+		s.writers = make(map[*sdk.AppWriter]struct{})
+	}
+	s.writers[w] = struct{}{}
+	s.writersMu.Unlock()
+
+	go func() {
+		<-w.Finished()
+		s.writersMu.Lock()
+		delete(s.writers, w)
+		s.writersMu.Unlock()
+	}()
+}
+
+// FinishWriters ends the writers still running and returns once they have
+// finished, or after writerFinishTimeout.
+func (s *SDKSource) FinishWriters() {
+	s.writersMu.Lock()
+	running := make([]*sdk.AppWriter, 0, len(s.writers))
+	for w := range s.writers {
+		running = append(running, w)
+	}
+	s.writersMu.Unlock()
+
+	for _, w := range running {
+		go w.Drain(true)
+	}
+
+	timeout := time.After(writerFinishTimeout)
+	for _, w := range running {
+		select {
+		case <-w.Finished():
+		case <-timeout:
+			logger.Warnw("writers still running at close", nil, "timeout", writerFinishTimeout)
+			return
+		}
+	}
 }
 
 func isStereo(info *livekit.TrackInfo) bool {
