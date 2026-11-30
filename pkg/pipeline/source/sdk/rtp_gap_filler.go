@@ -213,6 +213,12 @@ func (f *RTPGapFiller) Fill(pkt *rtp.Packet, pts time.Duration, push func(*rtp.P
 			return err
 		}
 	}
+	if f.next.Timestamp != pkt.Timestamp {
+		// a remainder no concealment frame expresses: keep the sequence gap so the
+		// depayloader marks the packet discontinuous and the decoded chain re-anchors on it
+		f.bridged = false
+		return nil
+	}
 	if lost > 0 {
 		// concealment packs several frames per packet, so it can take fewer numbers than
 		// were lost; the rest would still read as a gap and the depayloader would mark the
