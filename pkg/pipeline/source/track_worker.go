@@ -560,8 +560,9 @@ func (s *SDKSource) trackWriterLocked(w *sdk.AppWriter) {
 }
 
 // FinishWriters ends the writers still running and returns once they have
-// finished, or after writerFinishTimeout. It is for use once the pipeline has
-// stopped; a writer still running at the timeout stays so until the process exits.
+// finished, or after writerFinishTimeout. No writer is created after it. It is
+// for use once the pipeline has stopped; a writer still running at the timeout
+// stays so until the process exits.
 func (s *SDKSource) FinishWriters() {
 	s.writersMu.Lock()
 	s.writersFinished = true
