@@ -543,7 +543,7 @@ func TestCloseStopsWatch(t *testing.T) {
 	for name, play := range map[string]bool{"before playing": false, "while playing": true} {
 		t.Run(name, func(t *testing.T) {
 			r := &recording{}
-			w := New(types.RequestTypeRoomComposite, r)
+			w := New(types.RequestTypeRoomComposite, r, Options{})
 			w.Attach(types.EgressTypeFile, "file")
 
 			playing := make(chan struct{})
