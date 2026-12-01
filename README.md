@@ -140,6 +140,7 @@ storage:
   azure:
     account_name: AZURE_STORAGE_ACCOUNT env can be used instead
     account_key: AZURE_STORAGE_KEY env can be used instead
+    sas_token: (optional) shared access signature, used instead of account_key. Cannot generate presigned URLs
     container_name: container to upload files to
   gcp:
     credentials_json: GOOGLE_APPLICATION_CREDENTIALS env can be used instead

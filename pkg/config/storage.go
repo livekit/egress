@@ -146,6 +146,7 @@ func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageCon
 		sc.Azure = &storage.AzureConfig{
 			AccountName:           azure.AccountName,
 			AccountKey:            azure.AccountKey,
+			SASToken:              azure.SasToken,
 			ContainerName:         azure.ContainerName,
 			BlockPrivateAddresses: p.BlockPrivateStorageAddresses,
 		}
