@@ -57,8 +57,9 @@ type SDKSource struct {
 	workersMu deadlock.RWMutex
 	workers   map[string]*trackWorker
 
-	writersMu deadlock.Mutex
-	writers   map[*sdk.AppWriter]struct{} // writers that have not finished
+	writersMu       deadlock.Mutex
+	writers         map[*sdk.AppWriter]struct{} // writers that have not finished
+	writersFinished bool                        // set by FinishWriters: no writer is created after it
 
 	// subLock prevents a race where a subscription starts during init completion.
 	// Without it, the subscription could see "not yet initialized", then init completes,

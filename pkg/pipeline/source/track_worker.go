@@ -285,6 +285,11 @@ func (s *SDKSource) handleSubscribe(w *trackWorker, trackID string, state *worke
 	w.generation.Store(state.generation)
 
 	writer, ts, err := s.createWriterForOp(op)
+	if errors.Is(err, errWritersFinished) {
+		// the source is closing; a late subscription is dropped, not reported
+		s.subLock.RUnlock()
+		return nil
+	}
 	if err != nil {
 		subscribeErr = err
 		logger.Errorw("failed to create writer", err, "trackID", trackID)
@@ -461,6 +466,8 @@ func (s *SDKSource) doCleanup(trackID string, state *workerState) {
 
 // ---------------- Helper functions ----------------
 
+var errWritersFinished = errors.New("writers finished")
+
 func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.TrackSource, error) {
 	track, pub, rp := op.Track, op.Pub, op.RemoteParticipant
 
@@ -514,11 +521,20 @@ func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.Tra
 		return nil, nil, errors.ErrNotSupported(string(ts.MimeType))
 	}
 
+	// under the lock, so a writer is either in FinishWriters' snapshot or never created
+	s.writersMu.Lock()
+	if s.writersFinished {
+		s.writersMu.Unlock()
+		return nil, nil, errWritersFinished
+	}
 	writer, err := sdk.NewAppWriter(s.PipelineConfig, track, pub, rp, ts, s.sync, tc, s.callbacks)
+	if err == nil {
+		s.trackWriterLocked(writer)
+	}
+	s.writersMu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
-	s.trackWriter(writer)
 
 	if tp := s.timeProvider.Load(); tp != nil {
 		writer.SetTimeProvider(*tp)
@@ -527,14 +543,13 @@ func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.Tra
 	return writer, ts, nil
 }
 
-// trackWriter keeps w in the set of running writers until it finishes.
-func (s *SDKSource) trackWriter(w *sdk.AppWriter) {
-	s.writersMu.Lock()
+// trackWriterLocked keeps w in the set of running writers until it finishes.
+// The caller holds writersMu.
+func (s *SDKSource) trackWriterLocked(w *sdk.AppWriter) {
 	if s.writers == nil {
 		s.writers = make(map[*sdk.AppWriter]struct{})
 	}
 	s.writers[w] = struct{}{}
-	s.writersMu.Unlock()
 
 	go func() {
 		<-w.Finished()
@@ -549,6 +564,7 @@ func (s *SDKSource) trackWriter(w *sdk.AppWriter) {
 // stopped; a writer still running at the timeout stays so until the process exits.
 func (s *SDKSource) FinishWriters() {
 	s.writersMu.Lock()
+	s.writersFinished = true
 	running := slices.Collect(maps.Keys(s.writers))
 	s.writersMu.Unlock()
 
