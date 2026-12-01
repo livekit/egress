@@ -110,3 +110,19 @@ func TestAddOnInputUpstreamOfBlockedSink(t *testing.T) {
 		"input hook stalled with its sink")
 	require.GreaterOrEqual(t, f.inputs["healthy"].Load(), int64(20))
 }
+
+// With a single sink the link has no queue, so a sink that stops consuming holds back its bin's input hook. The slow
+// sink here takes one buffer every two seconds, far fewer than the twenty a queued link passes in the same time.
+func TestAddOnInputHeldBackByDirectlyLinkedSink(t *testing.T) {
+	slow, err := gst.NewElement("identity")
+	require.NoError(t, err)
+	require.NoError(t, slow.SetProperty("sleep-time", uint(2_000_000)))
+
+	f := newInputHookFixture(t, map[string][]*gst.Element{"blocked": {slow}})
+	count := f.inputs["blocked"]
+
+	require.Eventually(t, func() bool { return count.Load() > 0 }, 5*time.Second, 10*time.Millisecond,
+		"no input seen")
+	require.Never(t, func() bool { return count.Load() >= 20 }, 5*time.Second, 50*time.Millisecond,
+		"input hook ran ahead of its sink")
+}
