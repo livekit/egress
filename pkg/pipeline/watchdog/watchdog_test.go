@@ -117,7 +117,7 @@ func TestWatchdog(t *testing.T) {
 
 	t.Run("a destination counts as active and its clock runs from playing, not from attach", func(t *testing.T) {
 		h := newHarness(types.RequestTypeTrack)
-		h.Attach(types.EgressTypeFile, "file")
+		h.Attach(types.EgressTypeFile, "file").Input("audio")
 		h.advance(30)
 		require.Equal(t, 0, h.r.attached, "built but not playing")
 		require.Empty(t, h.check())
@@ -142,7 +142,7 @@ func TestWatchdog(t *testing.T) {
 		h := newHarness(types.RequestTypeRoomComposite)
 		h.start()
 		h.advance(50)
-		h.Attach(types.EgressTypeStream, "late")
+		h.Attach(types.EgressTypeStream, "late").Input("stream")
 		require.Equal(t, 1, h.r.attached)
 		h.advance(9)
 		require.Empty(t, h.check())
@@ -164,6 +164,7 @@ func TestWatchdog(t *testing.T) {
 	t.Run("detaching a stalled destination ends the stall", func(t *testing.T) {
 		h := newHarness(types.RequestTypeRoomComposite)
 		d := h.Attach(types.EgressTypeStream, "rtmp")
+		d.Input("stream")
 		h.start()
 		h.advance(10)
 		require.Len(t, h.check(), 1)
@@ -179,7 +180,7 @@ func TestWatchdog(t *testing.T) {
 
 	t.Run("the stop ends every open stall and detaches everything", func(t *testing.T) {
 		h := newHarness(types.RequestTypeRoomComposite)
-		h.Attach(types.EgressTypeStream, "a")
+		h.Attach(types.EgressTypeStream, "a").Input("stream")
 		touchB := h.Attach(types.EgressTypeFile, "b").Input("audio")
 		h.start()
 		h.advance(5)
@@ -466,20 +467,24 @@ func TestInactiveTrackExemptsItsKindsBin(t *testing.T) {
 	require.Empty(t, h.check())
 }
 
-// A destination is attached before its bin is linked, so it has no inputs for a while. It is measured from the
-// moment the pipeline plays.
+// A destination with no inputs has nothing that has to be fed, so it is not stalled: a recording that waits for its
+// first track, or one that only captures data. Its first input is measured from the moment it is linked.
 func TestDestinationWithoutInputs(t *testing.T) {
-	h := newHarness(types.RequestTypeRoomComposite)
-	h.Attach(types.EgressTypeFile, "not linked yet")
+	h := newHarness(types.RequestTypeMedia)
+	d := h.Attach(types.EgressTypeFile, "mcap")
 	h.start()
 
+	h.advance(300)
+	require.Empty(t, h.check(), "nothing is due before the first input")
+
+	d.Input("TR_alice")
 	h.advance(9)
 	require.Empty(t, h.check())
 	h.advance(1)
 	events := h.check()
 	require.Len(t, events, 1)
 	require.True(t, events[0].started)
-	require.Empty(t, events[0].input)
+	require.Equal(t, 10*time.Second, events[0].stalledFor, "measured from the link")
 }
 
 // The stalls the periodic check finds carry the pipeline's playhead position.

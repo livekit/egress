@@ -114,6 +114,9 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 		t.Fatalf("failed to build controller: %v", err)
 	}
 
+	// building the pipeline links the audio bin into the file sink, which registers it as the destination's input
+	require.Equal(t, map[string][]string{string(c.GetFileConfig().OutputType): {"audio"}}, c.watchdog.Inputs())
+
 	infoCh := make(chan *livekit.EgressInfo, 1)
 	go func() {
 		infoCh <- c.Run(context.Background())

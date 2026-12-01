@@ -90,7 +90,6 @@ type Destination struct {
 
 	// guarded by Watchdog.mu
 	inputs     []*input
-	linked     bool
 	clockStart time.Time
 	stallStart time.Time
 	counted    bool
@@ -105,7 +104,6 @@ func (d *Destination) Input(srcBin string) func() {
 	in := &input{name: srcBin, since: now()}
 	d.w.mu.Lock()
 	d.inputs = append(d.inputs, in)
-	d.linked = true
 	d.w.mu.Unlock()
 
 	return func() {
@@ -209,6 +207,23 @@ func (w *Watchdog) Attach(kind types.EgressType, name string) *Destination {
 	}
 	w.destinations[d] = struct{}{}
 	return d
+}
+
+// Inputs returns the names of the inputs registered for each attached
+// destination, by destination name.
+func (w *Watchdog) Inputs() map[string][]string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	inputs := make(map[string][]string, len(w.destinations))
+	for d := range w.destinations {
+		names := inputs[d.name]
+		for _, in := range d.inputs {
+			names = append(names, in.name)
+		}
+		inputs[d.name] = names
+	}
+	return inputs
 }
 
 // Detach unregisters a destination, ending its stall if one is open.
@@ -378,11 +393,8 @@ func (w *Watchdog) check() []event {
 // progressLocked returns when the destination last made progress: the least
 // recent delivery among the inputs that have to be fed, and that input's
 // name. exempt is true when none of its inputs has to be fed, so it cannot be
-// stalled. A destination that has not been linked yet has made no progress.
+// stalled; a destination with no inputs is exempt.
 func (w *Watchdog) progressLocked(d *Destination) (last time.Time, quietInput string, exempt bool) {
-	if !d.linked {
-		return d.clockStart, "", false
-	}
 	found := false
 	for _, in := range d.inputs {
 		if w.exemptLocked(in.name) {
