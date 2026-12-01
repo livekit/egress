@@ -93,8 +93,9 @@ func TestAddOnInput(t *testing.T) {
 	}
 }
 
-// A sink that stops consuming does not stop its bin's input hook: the hook sits upstream of the leaky queue the
-// link adds, which drops what the sink cannot take. The slow sink here takes one buffer every two seconds.
+// On a live pipeline with more than one sink, a sink that stops consuming does not stop its bin's input hook: the
+// hook sits upstream of the leaky queue the link adds, which drops what the sink cannot take. The slow sink here
+// takes one buffer every two seconds.
 func TestAddOnInputUpstreamOfBlockedSink(t *testing.T) {
 	slow, err := gst.NewElement("identity")
 	require.NoError(t, err)

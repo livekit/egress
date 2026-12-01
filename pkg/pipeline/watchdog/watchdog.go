@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package watchdog detects destinations the pipeline has stopped producing
-// media for. A destination's clock is fed from the input of its bin, upstream
-// of every queue, so it reflects what the pipeline hands the destination and
-// not what the destination's sink consumes. Destinations count as active, and
-// stalls are measured, between the pipeline reaching PLAYING and EOS.
+// Package watchdog detects destinations that have stopped receiving media. A
+// destination's clock is fed from the input of its bin, in front of any queue.
+// Behind a leaky queue the clock runs whatever the sink does, so a stall means
+// the pipeline stopped producing. With no leaky queue in between, as for a
+// single file, segment or websocket output or a non-live pipeline, a blocked
+// sink stops the clock too. Destinations count as active, and stalls are
+// measured, between the pipeline reaching PLAYING and EOS.
 package watchdog
 
 import (

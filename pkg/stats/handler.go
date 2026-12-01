@@ -127,7 +127,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Namespace:   promNamespace,
 		Subsystem:   promSubsystem,
 		Name:        "production_stalls_total",
-		Help:        "Number of times the pipeline stopped producing media for a destination; minus production_stall_ends_total is the number stalled now.",
+		Help:        "Number of times media stopped reaching a destination, from the pipeline stalling or from a blocked sink with no leaky queue in front of it; minus production_stall_ends_total is the number stalled now.",
 		ConstLabels: constantLabels,
 	}, destinationLabels)
 
