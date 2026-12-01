@@ -1024,6 +1024,10 @@ func (w *AppWriter) TrackKind() webrtc.RTPCodecType {
 	return w.track.Kind()
 }
 
+func (w *AppWriter) TrackID() string {
+	return w.track.ID()
+}
+
 func (w *AppWriter) drainJitterBuffer() {
 	w.logger.Debugw("draining jitter buffer")
 	w.buffer.Close()

@@ -16,6 +16,7 @@ package source
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -544,17 +545,19 @@ func (s *SDKSource) trackWriter(w *sdk.AppWriter) {
 }
 
 // FinishWriters ends the writers still running and returns once they have
-// finished, or after writerFinishTimeout.
+// finished, or after writerFinishTimeout. It is for use once the pipeline has
+// stopped; a writer still running at the timeout stays so until the process exits.
 func (s *SDKSource) FinishWriters() {
 	s.writersMu.Lock()
-	running := make([]*sdk.AppWriter, 0, len(s.writers))
-	for w := range s.writers {
-		running = append(running, w)
-	}
+	running := slices.Collect(maps.Keys(s.writers))
 	s.writersMu.Unlock()
 
 	for _, w := range running {
-		go w.Drain(true)
+		select {
+		case <-w.Finished():
+		default:
+			go w.Drain(true)
+		}
 	}
 
 	timeout := time.After(writerFinishTimeout)
@@ -562,7 +565,15 @@ func (s *SDKSource) FinishWriters() {
 		select {
 		case <-w.Finished():
 		case <-timeout:
-			logger.Warnw("writers still running at close", nil, "timeout", writerFinishTimeout)
+			var trackIDs []string
+			for _, w := range running {
+				select {
+				case <-w.Finished():
+				default:
+					trackIDs = append(trackIDs, w.TrackID())
+				}
+			}
+			logger.Warnw("writers still running at close", nil, "timeout", writerFinishTimeout, "trackIDs", trackIDs)
 			return
 		}
 	}
