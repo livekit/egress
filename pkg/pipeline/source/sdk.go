@@ -34,11 +34,13 @@ import (
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/gstreamer"
+	"github.com/livekit/egress/pkg/pipeline/source/sdk"
 	"github.com/livekit/egress/pkg/types"
 )
 
 const (
 	subscriptionTimeout = time.Second * 30
+	writerFinishTimeout = time.Second * 5
 )
 
 type SDKSource struct {
@@ -54,6 +56,10 @@ type SDKSource struct {
 
 	workersMu deadlock.RWMutex
 	workers   map[string]*trackWorker
+
+	writersMu       deadlock.Mutex
+	writers         map[*sdk.AppWriter]struct{} // writers that have not finished
+	writersFinished bool                        // set by FinishWriters: no writer is created after it
 
 	// subLock prevents a race where a subscription starts during init completion.
 	// Without it, the subscription could see "not yet initialized", then init completes,

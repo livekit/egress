@@ -719,6 +719,9 @@ func (c *Controller) Close() {
 	}
 
 	if !duplicateIdentity {
+		if sdkSrc, ok := c.src.(*source.SDKSource); ok {
+			sdkSrc.FinishWriters()
+		}
 		// upload debug files
 		c.uploadDebugFiles()
 		c.observeFinalization()
