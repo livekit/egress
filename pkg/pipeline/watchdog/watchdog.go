@@ -24,6 +24,7 @@ package watchdog
 import (
 	"time"
 
+	"github.com/frostbyte73/core"
 	"github.com/linkdata/deadlock"
 	"go.uber.org/atomic"
 
@@ -119,6 +120,7 @@ type Watchdog struct {
 	mu           deadlock.Mutex
 	state        state
 	watching     bool
+	closed       core.Fuse
 	done         chan struct{}
 	destinations map[*Destination]struct{}
 
@@ -192,7 +194,7 @@ func (w *Watchdog) detachLocked(d *Destination, now time.Time) ([]event, bool) {
 }
 
 // Watch starts checking once playing closes and stops when eos or stopped
-// closes. Close waits for it.
+// closes, or when Close is called. Close waits for it.
 func (w *Watchdog) Watch(playing, eos, stopped <-chan struct{}) {
 	w.mu.Lock()
 	if w.watching || w.state == stateStopped {
@@ -212,6 +214,8 @@ func (w *Watchdog) Watch(playing, eos, stopped <-chan struct{}) {
 			return
 		case <-stopped:
 			return
+		case <-w.closed.Watch():
+			return
 		}
 		w.start()
 
@@ -223,6 +227,8 @@ func (w *Watchdog) Watch(playing, eos, stopped <-chan struct{}) {
 				return
 			case <-stopped:
 				return
+			case <-w.closed.Watch():
+				return
 			case <-ticker.C:
 				w.check()
 			}
@@ -231,8 +237,11 @@ func (w *Watchdog) Watch(playing, eos, stopped <-chan struct{}) {
 }
 
 // Close stops the watchdog. If Watch was called, the watching goroutine is
-// the one that stops it, at EOS or pipeline stop, and Close waits for it.
+// the one that stops it, at EOS, at pipeline stop or at Close, whichever
+// comes first, and Close waits for it.
 func (w *Watchdog) Close() {
+	w.closed.Break()
+
 	w.mu.Lock()
 	watching := w.watching
 	w.mu.Unlock()

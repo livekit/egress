@@ -298,6 +298,44 @@ func TestWatchStopsAtEOS(t *testing.T) {
 	require.Equal(t, 1, detached)
 }
 
+// Close stops a watching watchdog whose pipeline signals neither EOS nor stop.
+func TestCloseStopsWatch(t *testing.T) {
+	for name, play := range map[string]bool{"before playing": false, "while playing": true} {
+		t.Run(name, func(t *testing.T) {
+			r := &recording{}
+			w := New(types.RequestTypeRoomComposite, r)
+			w.Attach(types.EgressTypeFile, "file")
+
+			playing := make(chan struct{})
+			w.Watch(playing, make(chan struct{}), make(chan struct{}))
+			want := 0
+			if play {
+				want = 1
+				close(playing)
+				require.Eventually(t, func() bool {
+					attached, _, _, _ := r.counts()
+					return attached == 1
+				}, time.Second, 5*time.Millisecond)
+			}
+
+			closed := make(chan struct{})
+			go func() {
+				w.Close()
+				close(closed)
+			}()
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+				t.Fatal("Close waited on the pipeline")
+			}
+
+			attached, detached, _, _ := r.counts()
+			require.Equal(t, want, attached)
+			require.Equal(t, want, detached)
+		})
+	}
+}
+
 func TestCloseWithoutWatch(t *testing.T) {
 	r := &recording{}
 	w := New(types.RequestTypeRoomComposite, r)
