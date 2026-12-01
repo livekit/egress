@@ -103,6 +103,9 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 		t.Fatalf("failed to build pipeline config: %v", err)
 	}
 
+	// the destination counters are shared by the whole process, so the run is measured as a difference
+	before := readDestinationCounts(t, "file")
+
 	src := &staticSource{startedAt: time.Now().UnixNano()}
 	c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
 		return src, nil
@@ -171,17 +174,33 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	}
 
 	// the file destination counts as active from PLAYING and is released at EOS, with no stall in between
-	require.Equal(t, 1.0, destinationCounter(t, "livekit_egress_destinations_attached_total", "file"))
-	require.Equal(t, 1.0, destinationCounter(t, "livekit_egress_destinations_detached_total", "file"))
-	require.Zero(t, destinationCounter(t, "livekit_egress_production_stalls_total", "file"))
+	after := readDestinationCounts(t, "file")
+	require.Equal(t, 1.0, after.attached-before.attached)
+	require.Equal(t, 1.0, after.detached-before.detached)
+	require.Zero(t, after.stalls-before.stalls)
 }
 
-// destinationCounter reads a handler counter for one output kind from the default registry.
+type destinationCounts struct {
+	attached, detached, stalls float64
+}
+
+func readDestinationCounts(t *testing.T, outputKind string) destinationCounts {
+	t.Helper()
+
+	return destinationCounts{
+		attached: destinationCounter(t, "livekit_egress_destinations_attached_total", outputKind),
+		detached: destinationCounter(t, "livekit_egress_destinations_detached_total", outputKind),
+		stalls:   destinationCounter(t, "livekit_egress_production_stalls_total", outputKind),
+	}
+}
+
+// destinationCounter sums a handler counter over every series of one output kind in the default registry.
 func destinationCounter(t *testing.T, name, outputKind string) float64 {
 	t.Helper()
 
 	families, err := prometheus.DefaultGatherer.Gather()
 	require.NoError(t, err)
+	var total float64
 	for _, f := range families {
 		if f.GetName() != name {
 			continue
@@ -189,12 +208,12 @@ func destinationCounter(t *testing.T, name, outputKind string) float64 {
 		for _, m := range f.Metric {
 			for _, l := range m.Label {
 				if l.GetName() == "output_kind" && l.GetValue() == outputKind {
-					return m.Counter.GetValue()
+					total += m.Counter.GetValue()
 				}
 			}
 		}
 	}
-	return 0
+	return total
 }
 
 // TestOnEOSSentBeforePipelineBuilt: a writer whose track EOFs during the build
