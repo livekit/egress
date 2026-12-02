@@ -63,7 +63,7 @@ type Bin struct {
 	eosFunc    func() bool
 	getSrcPad  func(string) *gst.Pad
 	getSinkPad func(string) *gst.Pad
-	onInput    []func(srcBin string)
+	onInput    []InputFunc
 
 	added    bool
 	srcs     []*Bin                   // source bins
@@ -442,23 +442,35 @@ func (b *Bin) SetGetSinkPad(f func(sinkName string) *gst.Pad) {
 	b.getSinkPad = f
 }
 
-// AddOnInput runs f, with the upstream bin's name, for every buffer or buffer list that enters the bin from an
-// upstream bin, before any queue the link adds. A callback applies to the links made after it is added.
-func (b *Bin) AddOnInput(f func(srcBin string)) {
+// BufferFunc runs for every buffer or buffer list a link delivers.
+type BufferFunc = func()
+
+// InputFunc is called once for each upstream bin linked into a bin, with that bin's name. It returns the
+// BufferFunc for that input, or nil to leave the input alone.
+type InputFunc func(srcBin string) BufferFunc
+
+// AddOnInput watches the buffers entering the bin from upstream bins, before any queue a link adds. It applies to
+// the links made after it is called.
+func (b *Bin) AddOnInput(onInput InputFunc) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.onInput = append(b.onInput, f)
+	b.onInput = append(b.onInput, onInput)
 }
 
 func (b *Bin) probeInputLocked(pad *gst.Pad, srcBin string) {
-	onInput := b.onInput
-	if len(onInput) == 0 {
+	var onBuffer []BufferFunc
+	for _, onInput := range b.onInput {
+		if f := onInput(srcBin); f != nil {
+			onBuffer = append(onBuffer, f)
+		}
+	}
+	if len(onBuffer) == 0 {
 		return
 	}
 	pad.AddProbe(gst.PadProbeTypeBuffer|gst.PadProbeTypeBufferList, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
-		for _, f := range onInput {
-			f(srcBin)
+		for _, f := range onBuffer {
+			f()
 		}
 		return gst.PadProbeOK
 	})

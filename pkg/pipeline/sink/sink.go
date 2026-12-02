@@ -75,11 +75,11 @@ func NewSink(
 	}
 }
 
-// watchInput attaches a destination whose production clock is fed by every buffer entering bin. It is called
-// before the bin is linked.
+// watchInput attaches a destination whose production clocks are fed by the buffers entering bin, one clock per
+// upstream bin. It is called before the bin is linked.
 func watchInput(wd *watchdog.Watchdog, bin *gstreamer.Bin, kind types.EgressType, name string) *watchdog.Destination {
 	d := wd.Attach(kind, name)
-	bin.AddOnInput(func(string) { d.Touch() })
+	bin.AddOnInput(d.Input)
 	return d
 }
 

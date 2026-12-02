@@ -87,11 +87,11 @@ func newMCAPSink(
 		opened:     make(map[string]mcapChannel),
 		events:     newMCAPEventLog(),
 	}
-	if s.mcapBin, err = builder.BuildMCAPBin(p, conf, s.writeSample, s.trackRemoved, s.trackEnded); err != nil {
+	watch := wd.Attach(types.EgressTypeFile, string(o.OutputType))
+	if s.mcapBin, err = builder.BuildMCAPBin(p, conf, s.writeSample, s.trackRemoved, s.trackEnded, watch.Input); err != nil {
 		return nil, err
 	}
 	s.base = &base{bin: s.mcapBin.Bin}
-	watchInput(wd, s.mcapBin.Bin, types.EgressTypeFile, string(o.OutputType))
 	return s, nil
 }
 

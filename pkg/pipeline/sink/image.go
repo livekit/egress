@@ -77,7 +77,7 @@ func newImageSink(
 	}
 
 	watch := wd.Attach(types.EgressTypeImages, string(o.OutputType))
-	imageBin, err := builder.BuildImageBin(o, p, conf, watch.Touch)
+	imageBin, err := builder.BuildImageBin(o, p, conf, watch.Input)
 	if err != nil {
 		return nil, err
 	}

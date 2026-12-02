@@ -75,6 +75,7 @@ func BuildMCAPBin(
 	writeSample func(*config.TrackSource, time.Duration, []byte) error,
 	trackRemoved func(string),
 	trackEnded func(string),
+	onTrackInput gstreamer.InputFunc,
 ) (*MCAPBin, error) {
 	b := &MCAPBin{
 		Bin:          p.NewBin(mcapBinName),
@@ -86,6 +87,17 @@ func BuildMCAPBin(
 		names:        make(map[string]string),
 		tracks:       make(map[string]*mcapTrack),
 	}
+
+	// each track's source bin is an input, known by its track ID; the keepalive bin delivers nothing
+	b.AddOnInput(func(srcBin string) gstreamer.BufferFunc {
+		b.mu.Lock()
+		t, ok := b.tracks[srcBin]
+		b.mu.Unlock()
+		if !ok {
+			return nil
+		}
+		return onTrackInput(t.ts.TrackID)
+	})
 
 	funnel, err := gst.NewElement("funnel")
 	if err != nil {

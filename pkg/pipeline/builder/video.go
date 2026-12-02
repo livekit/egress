@@ -92,7 +92,7 @@ type videoDimensions struct {
 
 func BuildVideoBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, setVideoDimensions func(string, int, int)) error {
 	b := &VideoBin{
-		bin:                pipeline.NewBin("video"),
+		bin:                pipeline.NewBin(videoBinName),
 		conf:               p,
 		setVideoDimensions: setVideoDimensions,
 		probes:             make(map[string]*keyframeProbe),
@@ -155,6 +155,14 @@ func BuildVideoBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, setVi
 	})
 
 	return pipeline.AddSourceBin(b.bin)
+}
+
+// SourceBinName is the name of the bin that carries tracks of a kind to the outputs.
+func SourceBinName(kind lksdk.TrackKind) string {
+	if kind == lksdk.TrackKindAudio {
+		return audioBinName
+	}
+	return videoBinName
 }
 
 func (b *VideoBin) onTrackAdded(ts *config.TrackSource) {

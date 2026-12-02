@@ -62,9 +62,9 @@ func newInputHookFixture(t *testing.T, sinks map[string][]*gst.Element) *inputHo
 		fakeSink, err := gst.NewElement("fakesink")
 		require.NoError(t, err)
 		require.NoError(t, sink.AddElements(append(elements, fakeSink)...))
-		sink.AddOnInput(func(upstream string) {
+		sink.AddOnInput(func(upstream string) BufferFunc {
 			srcBin.Store(upstream)
-			count.Inc()
+			return func() { count.Inc() }
 		})
 		require.NoError(t, p.AddSinkBin(sink))
 	}
@@ -75,8 +75,8 @@ func newInputHookFixture(t *testing.T, sinks map[string][]*gst.Element) *inputHo
 	return f
 }
 
-// The input hook runs for every buffer entering a sink bin and names the bin it came from, with and without the
-// queue the link adds when there is more than one sink.
+// The InputFunc is called once per link, with the bin the link comes from, and the BufferFunc it returns runs for
+// every buffer entering the sink bin, with and without the queue the link adds when there is more than one sink.
 func TestAddOnInput(t *testing.T) {
 	for name, sinks := range map[string]map[string][]*gst.Element{
 		"single sink, linked directly": {"only": nil},

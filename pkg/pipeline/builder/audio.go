@@ -40,6 +40,7 @@ const (
 
 	audioRateTolerance = 3 * time.Millisecond
 	audioBinName       = "audio"
+	videoBinName       = "video"
 )
 
 type AudioBin struct {
