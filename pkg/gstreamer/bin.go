@@ -63,6 +63,7 @@ type Bin struct {
 	eosFunc    func() bool
 	getSrcPad  func(string) *gst.Pad
 	getSinkPad func(string) *gst.Pad
+	onInput    []func(srcBin string)
 
 	added    bool
 	srcs     []*Bin                   // source bins
@@ -439,6 +440,28 @@ func (b *Bin) SetGetSinkPad(f func(sinkName string) *gst.Pad) {
 	defer b.mu.Unlock()
 
 	b.getSinkPad = f
+}
+
+// AddOnInput runs f, with the upstream bin's name, for every buffer or buffer list that enters the bin from an
+// upstream bin, before any queue the link adds. A callback applies to the links made after it is added.
+func (b *Bin) AddOnInput(f func(srcBin string)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.onInput = append(b.onInput, f)
+}
+
+func (b *Bin) probeInputLocked(pad *gst.Pad, srcBin string) {
+	onInput := b.onInput
+	if len(onInput) == 0 {
+		return
+	}
+	pad.AddProbe(gst.PadProbeTypeBuffer|gst.PadProbeTypeBufferList, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		for _, f := range onInput {
+			f(srcBin)
+		}
+		return gst.PadProbeOK
+	})
 }
 
 // SetEOSFunc - sets a custom EOS function (used for appsrc, input-selector). If it returns true, EOS will also be sent to src bins

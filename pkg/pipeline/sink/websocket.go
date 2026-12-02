@@ -32,6 +32,7 @@ import (
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/pipeline/builder"
+	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/logger"
 	"github.com/livekit/psrpc"
@@ -60,6 +61,7 @@ func newWebsocketSink(
 	o *config.StreamConfig,
 	mimeType types.MimeType,
 	callbacks *gstreamer.Callbacks,
+	wd *watchdog.Watchdog,
 ) (*WebsocketSink, error) {
 
 	// set Content-Type header
@@ -124,6 +126,7 @@ func newWebsocketSink(
 	if err != nil {
 		return nil, err
 	}
+	watchInput(wd, websocketSink.bin, types.EgressTypeWebsocket, string(types.EgressTypeWebsocket))
 	if err = p.AddSinkBin(websocketSink.bin); err != nil {
 		return nil, err
 	}

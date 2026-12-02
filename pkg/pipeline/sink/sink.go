@@ -20,6 +20,7 @@ import (
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/gstreamer"
+	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/logger"
@@ -46,31 +47,40 @@ func NewSink(
 	o config.OutputConfig,
 	callbacks *gstreamer.Callbacks,
 	monitor *stats.HandlerMonitor,
+	wd *watchdog.Watchdog,
 	startedAt func() int64,
 ) (Sink, error) {
 
 	switch egressType {
 	case types.EgressTypeFile:
 		if o.GetOutputType() == types.OutputTypeMCAP {
-			return newMCAPSink(p, conf, o.(*config.FileConfig), callbacks, monitor, startedAt)
+			return newMCAPSink(p, conf, o.(*config.FileConfig), callbacks, monitor, wd, startedAt)
 		}
-		return newFileSink(p, conf, o.(*config.FileConfig), monitor)
+		return newFileSink(p, conf, o.(*config.FileConfig), monitor, wd)
 
 	case types.EgressTypeSegments:
-		return newSegmentSink(p, conf, o.(*config.SegmentConfig), callbacks, monitor)
+		return newSegmentSink(p, conf, o.(*config.SegmentConfig), callbacks, monitor, wd)
 
 	case types.EgressTypeStream:
-		return newStreamSink(p, conf, o.(*config.StreamConfig))
+		return newStreamSink(p, conf, o.(*config.StreamConfig), wd)
 
 	case types.EgressTypeWebsocket:
-		return newWebsocketSink(p, o.(*config.StreamConfig), types.MimeTypeRawAudio, callbacks)
+		return newWebsocketSink(p, o.(*config.StreamConfig), types.MimeTypeRawAudio, callbacks, wd)
 
 	case types.EgressTypeImages:
-		return newImageSink(p, conf, o.(*config.ImageConfig), callbacks, monitor)
+		return newImageSink(p, conf, o.(*config.ImageConfig), callbacks, monitor, wd)
 
 	default:
 		return nil, errors.ErrInvalidInput("output type")
 	}
+}
+
+// watchInput attaches a destination whose production clock is fed by every buffer entering bin. It is called
+// before the bin is linked.
+func watchInput(wd *watchdog.Watchdog, bin *gstreamer.Bin, kind types.EgressType, name string) *watchdog.Destination {
+	d := wd.Attach(kind, name)
+	bin.AddOnInput(func(string) { d.Touch() })
+	return d
 }
 
 func (s *base) AddEOSProbe() {

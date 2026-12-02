@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -102,6 +103,9 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 		t.Fatalf("failed to build pipeline config: %v", err)
 	}
 
+	// the destination counters are shared by the whole process, so the run is measured as a difference
+	before := readDestinationCounts(t, "file")
+
 	src := &staticSource{startedAt: time.Now().UnixNano()}
 	c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
 		return src, nil
@@ -168,6 +172,48 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	if stat.Size() == 0 {
 		t.Fatal("output file is empty")
 	}
+
+	// the file destination counts as active from PLAYING and is released at EOS, with no stall in between
+	after := readDestinationCounts(t, "file")
+	require.Equal(t, 1.0, after.attached-before.attached)
+	require.Equal(t, 1.0, after.detached-before.detached)
+	require.Zero(t, after.stalls-before.stalls)
+}
+
+type destinationCounts struct {
+	attached, detached, stalls float64
+}
+
+func readDestinationCounts(t *testing.T, outputKind string) destinationCounts {
+	t.Helper()
+
+	return destinationCounts{
+		attached: destinationCounter(t, "livekit_egress_destinations_attached_total", outputKind),
+		detached: destinationCounter(t, "livekit_egress_destinations_detached_total", outputKind),
+		stalls:   destinationCounter(t, "livekit_egress_production_stalls_total", outputKind),
+	}
+}
+
+// destinationCounter sums a handler counter over every series of one output kind in the default registry.
+func destinationCounter(t *testing.T, name, outputKind string) float64 {
+	t.Helper()
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var total float64
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.Metric {
+			for _, l := range m.Label {
+				if l.GetName() == "output_kind" && l.GetValue() == outputKind {
+					total += m.Counter.GetValue()
+				}
+			}
+		}
+	}
+	return total
 }
 
 // TestOnEOSSentBeforePipelineBuilt: a writer whose track EOFs during the build
