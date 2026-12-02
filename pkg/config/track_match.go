@@ -145,6 +145,26 @@ func (p *PipelineConfig) SingleTrackID() string {
 	return p.AudioRoutes[0].Match.TrackID
 }
 
+// SourceIdentity is the participant a media request selects by identity alone, or "" when it selects anything else
+func (p *PipelineConfig) SourceIdentity() string {
+	if p.RequestType != types.RequestTypeMedia || p.DataSelection != nil || p.VideoSelection != nil || p.VideoTrackID != "" || p.CaptureAudioAll {
+		return ""
+	}
+	identity := p.Identity
+	for _, route := range p.AudioRoutes {
+		routeIdentity := route.Match.ParticipantIdentity
+		if route.Exclude || routeIdentity == "" || route.Match != (TrackMatch{ParticipantIdentity: routeIdentity}) {
+			return ""
+		}
+		if identity == "" {
+			identity = routeIdentity
+		} else if identity != routeIdentity {
+			return ""
+		}
+	}
+	return identity
+}
+
 func (p *PipelineConfig) selectsMediaVideo(ti *livekit.TrackInfo, identity string, kind lksdk.ParticipantKind) bool {
 	if p.VideoSelection != nil {
 		return p.VideoSelection.Includes(ti.Sid, ti.Name, identity, kind)

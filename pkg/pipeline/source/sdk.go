@@ -294,7 +294,7 @@ func (s *SDKSource) joinRoom() error {
 		if s.DataSelection != nil {
 			cb.OnDataTrackPublished = s.onDataTrackPublished
 		}
-		s.sourceIdentity = s.Identity
+		s.sourceIdentity = s.SourceIdentity()
 		s.singleTrackID = s.SingleTrackID()
 		if s.events != nil || s.singleTrackID != "" {
 			cb.OnTrackUnpublished = s.onTrackUnpublished
@@ -375,15 +375,7 @@ func (s *SDKSource) joinRoom() error {
 		if roomName == "" {
 			roomName = room.Name()
 		}
-		if s.singleTrackID != "" {
-			fileIdentifier = s.singleTrackID
-		} else if s.sourceIdentity != "" {
-			fileIdentifier = roomName + "-" + s.sourceIdentity
-		} else if s.Passthrough {
-			fileIdentifier = s.TrackID
-		} else {
-			fileIdentifier = roomName
-		}
+		fileIdentifier = s.MediaFileIdentifier(roomName)
 		w, h, err = s.awaitMediaTracks()
 	}
 	if err != nil {
