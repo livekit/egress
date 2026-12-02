@@ -375,7 +375,9 @@ func (s *SDKSource) joinRoom() error {
 		if roomName == "" {
 			roomName = room.Name()
 		}
+		s.mu.Lock()
 		fileIdentifier = s.MediaFileIdentifier(roomName)
+		s.mu.Unlock()
 		w, h, err = s.awaitMediaTracks()
 	}
 	if err != nil {
@@ -472,6 +474,10 @@ func (s *SDKSource) awaitMediaTracks() (uint32, uint32, error) {
 
 	if identity != "" {
 		requiredParticipants[identity] = struct{}{}
+	}
+	// a reconnect reads the source's absence as departure, so it must have joined before init
+	if s.sourceIdentity != "" {
+		requiredParticipants[s.sourceIdentity] = struct{}{}
 	}
 	if s.VideoTrackID != "" {
 		requiredTracks[s.VideoTrackID] = struct{}{}
