@@ -21,6 +21,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,6 +86,7 @@ type Controller struct {
 	eosReceived          core.Fuse
 	stopped              core.Fuse
 	storageLimitOnce     sync.Once
+	endingAt             time.Time
 	pipelineEndedAt      int64
 	stats                controllerStats
 	pipelineCreatedAt    time.Time
@@ -100,6 +102,7 @@ type controllerStats struct {
 
 	droppedAudioBuffersByQueue map[string]uint64
 	droppedVideoBuffersByQueue map[string]uint64
+	mixerDropsByPad            map[string]*padDrops
 }
 
 // SourceBuilder constructs a pipeline source. It receives the controller's
@@ -177,6 +180,7 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 		stats: controllerStats{
 			droppedVideoBuffersByQueue: make(map[string]uint64),
 			droppedAudioBuffersByQueue: make(map[string]uint64),
+			mixerDropsByPad:            make(map[string]*padDrops),
 		},
 	}
 	c.callbacks.SetOnError(c.OnError)
@@ -192,7 +196,7 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 }
 
 func (c *Controller) BuildPipeline() error {
-	p, err := gstreamer.NewPipeline(pipelineName, c.Latency.PipelineLatency, c.callbacks)
+	p, err := gstreamer.NewPipeline(pipelineName, c.Latency.PipelineLatency, c.Live, c.callbacks)
 	if err != nil {
 		return errors.ErrGstPipelineError(err)
 	}
@@ -517,6 +521,7 @@ func (c *Controller) trackStreamRetry(ctx context.Context, stream *config.Stream
 	now := time.Now()
 	stream.StreamInfo.LastRetryAt = now.UnixNano()
 	stream.StreamInfo.Retries++
+	c.monitor.IncStreamReconnects(string(c.RequestType))
 	if !stream.ShouldSendRetryUpdate(now, streamRetryUpdateInterval) {
 		return
 	}
@@ -579,6 +584,7 @@ func (c *Controller) SendEOS(ctx context.Context, reason string) {
 			c.p.Stop()
 
 		case livekit.EgressStatus_EGRESS_ACTIVE:
+			c.endingAt = time.Now()
 			c.Info.UpdateStatus(livekit.EgressStatus_EGRESS_ENDING)
 			c.sendHandlerUpdate(ctx, c.Info)
 			c.sendEOS()
@@ -713,9 +719,31 @@ func (c *Controller) Close() {
 	}
 
 	if !duplicateIdentity {
+		if sdkSrc, ok := c.src.(*source.SDKSource); ok {
+			sdkSrc.FinishWriters()
+		}
 		// upload debug files
 		c.uploadDebugFiles()
+		c.observeFinalization()
 	}
+}
+
+func (c *Controller) observeFinalization() {
+	if c.endingAt.IsZero() || c.Info.Status != livekit.EgressStatus_EGRESS_COMPLETE {
+		return
+	}
+	c.monitor.ObserveFinalization(string(c.RequestType), c.outputsLabel(), time.Since(c.endingAt))
+}
+
+// outputsLabel is the sorted combination of the pipeline's output kinds,
+// e.g. "file", "file+stream", "segments".
+func (c *Controller) outputsLabel() string {
+	kinds := make([]string, 0, len(c.Outputs))
+	for egressType := range c.Outputs {
+		kinds = append(kinds, string(egressType))
+	}
+	sort.Strings(kinds)
+	return strings.Join(kinds, "+")
 }
 
 func (c *Controller) startSessionLimitTimer(ctx context.Context) {

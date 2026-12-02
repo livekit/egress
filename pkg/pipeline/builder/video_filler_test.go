@@ -87,7 +87,7 @@ func TestCoordinatedFillerCoversNoTrackSpans(t *testing.T) {
 func TestNonLiveVideoRequiresFiller(t *testing.T) {
 	// without a filler a non-live pipeline would fall back to an unpaced videotestsrc, so the video bin refuses it
 	initGStreamer(t)
-	p, err := gstreamer.NewPipeline("no_filler_test", 0, &gstreamer.Callbacks{})
+	p, err := gstreamer.NewPipeline("no_filler_test", 0, false, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 	conf := &config.PipelineConfig{Live: false}
 	conf.SourceType = types.SourceTypeSDK
@@ -150,7 +150,7 @@ func newCompositedFillerHarness(t *testing.T, codec gapTestCodec) *coordinatedFi
 
 func newFillerHarness(t *testing.T, codec gapTestCodec, withTrack, compositing bool) *coordinatedFillerHarness {
 	callbacks := &gstreamer.Callbacks{}
-	p, err := gstreamer.NewPipeline("coordinated_filler_test", 0, callbacks)
+	p, err := gstreamer.NewPipeline("coordinated_filler_test", 0, false, callbacks)
 	require.NoError(t, err)
 
 	fillerEl, err := gst.NewElement("appsrc")

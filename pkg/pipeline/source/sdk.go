@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/frostbyte73/core"
@@ -33,11 +34,13 @@ import (
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/gstreamer"
+	"github.com/livekit/egress/pkg/pipeline/source/sdk"
 	"github.com/livekit/egress/pkg/types"
 )
 
 const (
 	subscriptionTimeout = time.Second * 30
+	writerFinishTimeout = time.Second * 5
 )
 
 type SDKSource struct {
@@ -53,6 +56,10 @@ type SDKSource struct {
 
 	workersMu deadlock.RWMutex
 	workers   map[string]*trackWorker
+
+	writersMu       deadlock.Mutex
+	writers         map[*sdk.AppWriter]struct{} // writers that have not finished
+	writersFinished bool                        // set by FinishWriters: no writer is created after it
 
 	// subLock prevents a race where a subscription starts during init completion.
 	// Without it, the subscription could see "not yet initialized", then init completes,
@@ -70,6 +77,16 @@ type SDKSource struct {
 
 	timeProvider   atomic.Pointer[gstreamer.TimeProvider]
 	initResultChan atomic.Pointer[chan subscriptionResult]
+
+	events       *roomEventEmitter
+	reconnecting atomic.Bool
+
+	dataMu              deadlock.Mutex
+	publishedDataTracks map[string]error // non-nil when a required track_id can never be recorded
+	dataCtx             context.Context
+	dataCancel          context.CancelFunc
+	dataWG              sync.WaitGroup
+	dataStartedAt       atomic.Int64
 }
 
 type subscriptionResult struct {
@@ -86,6 +103,10 @@ func NewSDKSource(ctx context.Context, p *config.PipelineConfig, callbacks *gstr
 		callbacks:            callbacks,
 		filenameReplacements: make(map[string]string),
 		workers:              make(map[string]*trackWorker),
+	}
+	s.initDataTracks()
+	if p.RequestType == types.RequestTypeMedia && p.TrackPreserving() {
+		s.events = newRoomEventEmitter(callbacks.OnRoomEvent)
 	}
 	logger.Debugw("latency config", "latency", p.Latency)
 
@@ -179,7 +200,10 @@ func (s *SDKSource) Playing(trackID string) {
 }
 
 func (s *SDKSource) GetStartedAt() int64 {
-	return s.sync.GetStartedAt()
+	if startedAt := s.sync.GetStartedAt(); startedAt != 0 {
+		return startedAt
+	}
+	return s.dataStartedAt.Load()
 }
 
 func (s *SDKSource) GetEndedAt() int64 {
@@ -190,6 +214,7 @@ func (s *SDKSource) CloseWriters() {
 	s.closed.Once(func() {
 		s.closing.Store(true)
 		s.sync.End()
+		s.closeDataTracks()
 
 		s.workersMu.RLock()
 		workers := make([]*trackWorker, 0, len(s.workers))
@@ -224,6 +249,7 @@ func (s *SDKSource) StreamStopped(elementName string) {
 }
 
 func (s *SDKSource) Close() {
+	s.closeDataTracks()
 	s.disconnectRoom()
 }
 
@@ -265,8 +291,20 @@ func (s *SDKSource) joinRoom() error {
 	}
 
 	switch s.RequestType {
-	case types.RequestTypeRoomComposite, types.RequestTypeTemplate, types.RequestTypeMedia:
+	case types.RequestTypeRoomComposite, types.RequestTypeTemplate:
 		cb.OnTrackPublished = s.onTrackPublished
+	case types.RequestTypeMedia:
+		cb.OnTrackPublished = s.onTrackPublished
+		if s.DataSelection != nil {
+			cb.OnDataTrackPublished = s.onDataTrackPublished
+		}
+		if s.events != nil {
+			cb.OnTrackUnpublished = s.onTrackUnpublished
+			cb.OnParticipantConnected = s.onParticipantConnected
+			cb.OnParticipantDisconnected = s.onMediaParticipantDisconnected
+			cb.OnReconnecting = s.onReconnecting
+			cb.OnReconnected = s.onReconnected
+		}
 	case types.RequestTypeParticipant:
 		cb.OnTrackPublished = s.onTrackPublished
 		cb.OnParticipantDisconnected = s.onParticipantDisconnected
@@ -278,6 +316,9 @@ func (s *SDKSource) joinRoom() error {
 		return err
 	}
 	s.room.Store(room)
+	if s.events != nil {
+		s.snapshotRoomEvents(room)
+	}
 
 	var fileIdentifier string
 	var w, h uint32
@@ -349,6 +390,13 @@ func (s *SDKSource) joinRoom() error {
 	}
 
 	return nil
+}
+
+// snapshotRoomEvents joins participants already in the room, which get no OnParticipantConnected
+func (s *SDKSource) snapshotRoomEvents(room *lksdk.Room) {
+	for _, rp := range room.GetRemoteParticipants() {
+		s.events.participantJoined(participantOf(rp))
+	}
 }
 
 func (s *SDKSource) startAwaitingTracks(expectedCount int) <-chan subscriptionResult {
@@ -436,6 +484,14 @@ func (s *SDKSource) awaitMediaTracks() (uint32, uint32, error) {
 			}
 		}
 	}
+	requiredDataTracks := make(map[string]struct{})
+	if s.DataSelection != nil && !s.DataSelection.CaptureAll {
+		for _, sel := range s.DataSelection.Selectors {
+			if sel.Match.TrackID != "" && !sel.Exclude {
+				requiredDataTracks[sel.Match.TrackID] = struct{}{}
+			}
+		}
+	}
 
 	// Phase 2: Wait for prerequisites with shared deadline
 	deadline := time.Now().Add(subscriptionTimeout)
@@ -447,6 +503,11 @@ func (s *SDKSource) awaitMediaTracks() (uint32, uint32, error) {
 	}
 	for trackID := range requiredTracks {
 		if err := s.awaitTrackPublication(trackID, deadline); err != nil {
+			return 0, 0, err
+		}
+	}
+	for trackID := range requiredDataTracks {
+		if err := s.awaitDataTrackPublication(trackID, deadline); err != nil {
 			return 0, 0, err
 		}
 	}
@@ -707,6 +768,9 @@ func (s *SDKSource) onTrackPublished(pub *lksdk.RemoteTrackPublication, rp *lksd
 	}
 
 	if shouldSub {
+		if s.events != nil {
+			s.events.trackPublished(participantOf(rp), pub.TrackInfo(), pub.IsMuted())
+		}
 		if err := s.subscribe(pub); err != nil {
 			logger.Errorw("failed to subscribe to track", err, "trackID", pub.SID())
 		}
@@ -747,6 +811,9 @@ func (s *SDKSource) onTrackMuted(pub lksdk.TrackPublication, _ lksdk.Participant
 	if exists {
 		logger.Debugw("track muted", "trackID", pub.SID())
 	}
+	if s.events != nil {
+		s.events.trackMuted(pub.SID(), true)
+	}
 }
 
 func (s *SDKSource) onTrackUnmuted(pub lksdk.TrackPublication, _ lksdk.Participant) {
@@ -755,6 +822,9 @@ func (s *SDKSource) onTrackUnmuted(pub lksdk.TrackPublication, _ lksdk.Participa
 	s.workersMu.RUnlock()
 	if exists {
 		logger.Debugw("track unmuted", "trackID", pub.SID())
+	}
+	if s.events != nil {
+		s.events.trackMuted(pub.SID(), false)
 	}
 }
 
@@ -774,11 +844,64 @@ func (s *SDKSource) onTrackUnsubscribed(_ *webrtc.TrackRemote, pub *lksdk.Remote
 	s.submitOp(trackID, Operation{Type: OpUnsubscribe})
 }
 
+func (s *SDKSource) onTrackUnpublished(pub *lksdk.RemoteTrackPublication, _ *lksdk.RemoteParticipant) {
+	s.events.trackUnpublished(pub.SID())
+}
+
 func (s *SDKSource) onParticipantDisconnected(rp *lksdk.RemoteParticipant) {
 	if rp.Identity() == s.Identity {
 		logger.Debugw("participant disconnected")
 		s.finished()
 	}
+}
+
+func (s *SDKSource) onParticipantConnected(rp *lksdk.RemoteParticipant) {
+	room := s.room.Load()
+	if room == nil {
+		return
+	}
+	// the connect goroutine can run after the same identity has rejoined with a new SID
+	if current := room.GetParticipantByIdentity(rp.Identity()); current == nil || current.SID() != rp.SID() {
+		return
+	}
+	s.events.participantJoined(participantOf(rp))
+}
+
+func (s *SDKSource) onMediaParticipantDisconnected(rp *lksdk.RemoteParticipant) {
+	// a restart disconnects every participant before restoring them, so reconcile once it completes instead
+	if s.reconnecting.Load() {
+		return
+	}
+	s.syncRoomEvents(rp.Identity(), rp.DisconnectReason())
+}
+
+func (s *SDKSource) onReconnecting() {
+	s.reconnecting.Store(true)
+}
+
+func (s *SDKSource) onReconnected() {
+	s.reconnecting.Store(false)
+	for _, identity := range s.events.identities() {
+		s.syncRoomEvents(identity, livekit.DisconnectReason_UNKNOWN_REASON)
+	}
+}
+
+// syncRoomEvents compares the room's session for an identity, rather than the callback's, since SIDs can change in place
+func (s *SDKSource) syncRoomEvents(identity string, reason livekit.DisconnectReason) {
+	publishCount := s.events.publishCount()
+	var current *roomParticipant
+	var liveTracks map[string]struct{}
+	if room := s.room.Load(); room != nil {
+		if rp := room.GetParticipantByIdentity(identity); rp != nil {
+			p := participantOf(rp)
+			current = &p
+			liveTracks = make(map[string]struct{})
+			for _, pub := range rp.TrackPublications() {
+				liveTracks[pub.SID()] = struct{}{}
+			}
+		}
+	}
+	s.events.sync(identity, current, liveTracks, publishCount, reason)
 }
 
 func (s *SDKSource) onDisconnectedWithReason(reason lksdk.DisconnectionReason) {

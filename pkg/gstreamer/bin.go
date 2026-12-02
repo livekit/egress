@@ -56,6 +56,7 @@ type Bin struct {
 	mu       deadlock.Mutex
 	bin      *gst.Bin
 	latency  time.Duration
+	live     bool
 
 	linkFunc   func([]*gst.Element) error
 	shouldLink func(string) bool
@@ -632,7 +633,7 @@ func (b *Bin) queueLinkPeersLocked(src, sink *Bin) error {
 	}
 
 	queueName := fmt.Sprintf("%s_%s_queue", srcName, sinkName)
-	queue, err := BuildQueue(queueName, b.latency, true)
+	queue, err := BuildQueue(queueName, b.latency, b.live)
 	if err != nil {
 		return err
 	}

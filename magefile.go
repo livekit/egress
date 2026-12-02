@@ -34,7 +34,7 @@ import (
 const (
 	gstVersionFile  = ".gst-version"
 	libniceVersion  = "0.1.21"
-	chromiumVersion = "157.0.8103.78"
+	chromiumVersion = "158.0.8127.88"
 	dockerBuild     = "docker build"
 	dockerBuildX    = "docker buildx build --push --platform linux/amd64,linux/arm64"
 )
@@ -101,8 +101,10 @@ func Proto() error {
 			" --go_opt=paths=source_relative"+
 			" --go_opt=MCompressedVideo.proto=github.com/livekit/egress/pkg/mcap/foxglove"+
 			" --go_opt=MCompressedAudio.proto=github.com/livekit/egress/pkg/mcap/foxglove"+
+			" --go_opt=MEvent.proto=github.com/livekit/egress/pkg/mcap/foxglove"+
+			" --go_opt=MKeyValuePair.proto=github.com/livekit/egress/pkg/mcap/foxglove"+
 			" --plugin=go=%s"+
-			" -I=. CompressedVideo.proto CompressedAudio.proto",
+			" -I=. CompressedVideo.proto CompressedAudio.proto Event.proto KeyValuePair.proto",
 		protocGoPath,
 	))
 }

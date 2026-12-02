@@ -16,8 +16,10 @@ package source
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-gst/go-gst/gst"
 	"github.com/go-gst/go-gst/gst/app"
@@ -283,6 +285,11 @@ func (s *SDKSource) handleSubscribe(w *trackWorker, trackID string, state *worke
 	w.generation.Store(state.generation)
 
 	writer, ts, err := s.createWriterForOp(op)
+	if errors.Is(err, errWritersFinished) {
+		// the source is closing; a late subscription is dropped, not reported
+		s.subLock.RUnlock()
+		return nil
+	}
 	if err != nil {
 		subscribeErr = err
 		logger.Errorw("failed to create writer", err, "trackID", trackID)
@@ -459,6 +466,8 @@ func (s *SDKSource) doCleanup(trackID string, state *workerState) {
 
 // ---------------- Helper functions ----------------
 
+var errWritersFinished = errors.New("writers finished")
+
 func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.TrackSource, error) {
 	track, pub, rp := op.Track, op.Pub, op.RemoteParticipant
 
@@ -500,6 +509,7 @@ func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.Tra
 	case types.MimeTypeOpus, types.MimeTypePCMU, types.MimeTypePCMA:
 		if s.AudioTempoController.Enabled && !s.OpusPassthrough(ts.MimeType) {
 			c := tempo.NewController(s.Latency.AudioMixerLatency)
+			c.SetLogger(logger.GetLogger().WithValues("trackID", ts.TrackID))
 			ts.TempoController = c
 			tc = c
 		}
@@ -511,7 +521,17 @@ func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.Tra
 		return nil, nil, errors.ErrNotSupported(string(ts.MimeType))
 	}
 
+	// under the lock, so a writer is either in FinishWriters' snapshot or never created
+	s.writersMu.Lock()
+	if s.writersFinished {
+		s.writersMu.Unlock()
+		return nil, nil, errWritersFinished
+	}
 	writer, err := sdk.NewAppWriter(s.PipelineConfig, track, pub, rp, ts, s.sync, tc, s.callbacks)
+	if err == nil {
+		s.trackWriterLocked(writer)
+	}
+	s.writersMu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -521,6 +541,59 @@ func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.Tra
 	}
 
 	return writer, ts, nil
+}
+
+// trackWriterLocked keeps w in the set of running writers until it finishes.
+// The caller holds writersMu.
+func (s *SDKSource) trackWriterLocked(w *sdk.AppWriter) {
+	if s.writers == nil {
+		s.writers = make(map[*sdk.AppWriter]struct{})
+	}
+	s.writers[w] = struct{}{}
+
+	go func() {
+		<-w.Finished()
+		s.writersMu.Lock()
+		delete(s.writers, w)
+		s.writersMu.Unlock()
+	}()
+}
+
+// FinishWriters ends the writers still running and returns once they have
+// finished, or after writerFinishTimeout. No writer is created after it. It is
+// for use once the pipeline has stopped; a writer still running at the timeout
+// stays so until the process exits.
+func (s *SDKSource) FinishWriters() {
+	s.writersMu.Lock()
+	s.writersFinished = true
+	running := slices.Collect(maps.Keys(s.writers))
+	s.writersMu.Unlock()
+
+	for _, w := range running {
+		select {
+		case <-w.Finished():
+		default:
+			go w.Drain(true)
+		}
+	}
+
+	timeout := time.After(writerFinishTimeout)
+	for _, w := range running {
+		select {
+		case <-w.Finished():
+		case <-timeout:
+			var trackIDs []string
+			for _, w := range running {
+				select {
+				case <-w.Finished():
+				default:
+					trackIDs = append(trackIDs, w.TrackID())
+				}
+			}
+			logger.Warnw("writers still running at close", nil, "timeout", writerFinishTimeout, "trackIDs", trackIDs)
+			return
+		}
+	}
 }
 
 func isStereo(info *livekit.TrackInfo) bool {
