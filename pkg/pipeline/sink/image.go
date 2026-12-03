@@ -27,6 +27,7 @@ import (
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/pipeline/builder"
 	"github.com/livekit/egress/pkg/pipeline/sink/uploader"
+	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
@@ -68,13 +69,15 @@ func newImageSink(
 	o *config.ImageConfig,
 	callbacks *gstreamer.Callbacks,
 	monitor *stats.HandlerMonitor,
+	wd *watchdog.Watchdog,
 ) (*ImageSink, error) {
 	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
 	if err != nil {
 		return nil, err
 	}
 
-	imageBin, err := builder.BuildImageBin(o, p, conf)
+	watch := wd.Attach(types.EgressTypeImages, string(o.OutputType))
+	imageBin, err := builder.BuildImageBin(o, p, conf, watch.Input)
 	if err != nil {
 		return nil, err
 	}

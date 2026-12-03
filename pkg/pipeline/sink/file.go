@@ -22,6 +22,7 @@ import (
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/pipeline/builder"
 	"github.com/livekit/egress/pkg/pipeline/sink/uploader"
+	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/logger"
@@ -40,6 +41,7 @@ func newFileSink(
 	conf *config.PipelineConfig,
 	o *config.FileConfig,
 	monitor *stats.HandlerMonitor,
+	wd *watchdog.Watchdog,
 ) (*FileSink, error) {
 	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
 	if err != nil {
@@ -50,6 +52,7 @@ func newFileSink(
 	if err != nil {
 		return nil, err
 	}
+	watchInput(wd, fileBin, types.EgressTypeFile, string(o.OutputType))
 	if err = p.AddSinkBin(fileBin); err != nil {
 		return nil, err
 	}

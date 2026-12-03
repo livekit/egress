@@ -40,6 +40,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/builder"
 	"github.com/livekit/egress/pkg/pipeline/sink"
 	"github.com/livekit/egress/pkg/pipeline/source"
+	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
@@ -77,6 +78,7 @@ type Controller struct {
 	// internal
 	mu                   deadlock.Mutex
 	monitor              *stats.HandlerMonitor
+	watchdog             *watchdog.Watchdog
 	limitTimer           *time.Timer
 	storageMonitorCancel context.CancelFunc
 	paused               core.Fuse
@@ -167,6 +169,7 @@ func (c *Controller) Callbacks() *gstreamer.Callbacks {
 }
 
 func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServiceClient) *Controller {
+	monitor := stats.NewHandlerMonitor(conf.NodeID, conf.ClusterID)
 	c := &Controller{
 		PipelineConfig:   conf,
 		ipcServiceClient: ipcServiceClient,
@@ -176,15 +179,22 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 			BuildReady: make(chan struct{}),
 		},
 		sinks:   make(map[types.EgressType][]sink.Sink),
-		monitor: stats.NewHandlerMonitor(conf.NodeID, conf.ClusterID),
+		monitor: monitor,
 		stats: controllerStats{
 			droppedVideoBuffersByQueue: make(map[string]uint64),
 			droppedAudioBuffersByQueue: make(map[string]uint64),
 			mixerDropsByPad:            make(map[string]*padDrops),
 		},
 	}
+	c.watchdog = watchdog.New(conf.RequestType, monitor, watchdog.Options{Position: c.playheadPosition})
 	c.callbacks.SetOnError(c.OnError)
 	c.callbacks.SetOnEOSSent(c.onEOSSent)
+	if c.copiesInput() {
+		c.callbacks.AddOnTrackAdded(c.reportTrack)
+		c.callbacks.AddOnTrackMuted(func(trackID string) { c.watchdog.SetTrackActive(trackID, false) })
+		c.callbacks.AddOnTrackUnmuted(func(trackID string) { c.watchdog.SetTrackActive(trackID, true) })
+		c.callbacks.AddOnTrackRemoved(c.watchdog.TrackRemoved)
+	}
 	c.callbacks.SetOnDebugDotRequest(func(reason string) {
 		if !c.Debug.EnableProfiling {
 			return
@@ -193,6 +203,30 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 		c.generateDotFile(reason)
 	})
 	return c
+}
+
+// copiesInput reports whether the outputs are a copy of the source tracks, with nothing synthesized while a track
+// is quiet. For such a pipeline quiet input is quiet output, so the watchdog follows the tracks.
+func (c *Controller) copiesInput() bool {
+	return c.Passthrough || c.TrackPreserving()
+}
+
+// reportTrack tells the watchdog which destination input carries a track: the track's own branch in a
+// track-preserving pipeline, the bin of its kind otherwise.
+func (c *Controller) reportTrack(ts *config.TrackSource) {
+	input := builder.SourceBinName(ts.TrackKind)
+	if c.TrackPreserving() {
+		input = ts.TrackID
+	}
+	c.watchdog.TrackAdded(ts.TrackID, input)
+}
+
+// playheadPosition is the pipeline's position, once the pipeline is built.
+func (c *Controller) playheadPosition() (time.Duration, bool) {
+	if c.p == nil {
+		return 0, false
+	}
+	return c.p.PlayheadPosition()
 }
 
 func (c *Controller) BuildPipeline() error {
@@ -233,9 +267,18 @@ func (c *Controller) BuildPipeline() error {
 		}
 	}
 
+	if c.copiesInput() {
+		for _, ts := range c.AudioTracks {
+			c.reportTrack(ts)
+		}
+		for _, ts := range c.VideoTracks {
+			c.reportTrack(ts)
+		}
+	}
+
 	for egressType, outputs := range c.Outputs {
 		for _, o := range outputs {
-			s, err := sink.NewSink(p, c.PipelineConfig, egressType, o, c.callbacks, c.monitor, c.src.GetStartedAt)
+			s, err := sink.NewSink(p, c.PipelineConfig, egressType, o, c.callbacks, c.monitor, c.watchdog, c.src.GetStartedAt)
 			if err != nil {
 				return err
 			}
@@ -337,7 +380,7 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 	}
 
 	c.startOutputSizeMonitor()
-	c.startStallMonitor()
+	c.watchdog.Watch(c.playing.Watch(), c.eosSent.Watch(), c.stopped.Watch())
 
 	// Replay duration timer
 	if c.replayDuration > 0 {
@@ -678,6 +721,7 @@ func (c *Controller) Close() {
 	}()
 
 	c.stopOutputSizeMonitor()
+	c.watchdog.Close()
 
 	if c.SourceType == types.SourceTypeSDK || !c.eosSent.IsBroken() {
 		// sdk source will use the timestamp of the last packet pushed to the pipeline
