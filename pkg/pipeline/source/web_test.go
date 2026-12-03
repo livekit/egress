@@ -15,14 +15,25 @@
 package source
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	jsonv2 "github.com/chromedp/cdproto/cdp/jsonv2"
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
 	"github.com/stretchr/testify/require"
+
+	"github.com/livekit/egress/pkg/config"
+	"github.com/livekit/protocol/livekit"
 )
 
 func consoleEvent(t *testing.T, args string) runtime.EventConsoleAPICalled {
@@ -77,4 +88,45 @@ func TestInboundStatsSkipChromeLog(t *testing.T) {
 	require.Contains(t, string(b), startRecordingLog)
 	require.NotContains(t, string(b), inboundStatsLog)
 	require.True(t, s.startRecording.IsBroken())
+}
+
+func TestChromeLoadsPlainHTTPPage(t *testing.T) {
+	if !slices.ContainsFunc([]string{"google-chrome", "chromium", "chromium-browser"}, func(name string) bool {
+		_, err := exec.LookPath(name)
+		return err == nil
+	}) {
+		t.Skip("chrome not installed")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html><body>ok</body></html>"))
+	}))
+	t.Cleanup(srv.Close)
+
+	// A public hostname on port 80 is subject to Chrome's HTTPS upgrades; the server only speaks HTTP.
+	const host = "plain-http.example.com"
+	p := &config.PipelineConfig{Info: &livekit.EgressInfo{EgressId: "EG_test"}}
+	p.Width, p.Height = 640, 360
+	p.ChromeFlags = map[string]any{
+		"headless":            "new",
+		"host-resolver-rules": fmt.Sprintf("MAP %s %s", host, srv.Listener.Addr()),
+	}
+
+	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), chromeOptions(p)...)
+	t.Cleanup(allocCancel)
+	chromeCtx, chromeCancel := chromedp.NewContext(allocCtx)
+	t.Cleanup(chromeCancel)
+	ctx, cancel := context.WithTimeout(chromeCtx, 30*time.Second)
+	t.Cleanup(cancel)
+
+	var status int64
+	require.NoError(t, chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, tgt *chromedp.Target) error {
+		r, err := chromedp.NavigateResponse("http://"+host+"/")(ctx, tgt)
+		if err != nil {
+			return err
+		}
+		status = r.Status
+		return nil
+	})))
+	require.EqualValues(t, http.StatusOK, status)
 }
