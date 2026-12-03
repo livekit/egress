@@ -1,0 +1,42 @@
+# Copyright 2026 LiveKit, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Check GStreamer Version
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - .gst-version
+      - .oss-scanner/Dockerfile
+      - .github/workflows/check-gst-version.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  oss-scanner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: OSS scanner image matches .gst-version
+        run: |
+          version=$(cat .gst-version)
+          if [ -z "$version" ]; then echo ".gst-version is empty" >&2; exit 1; fi
+          expected="FROM livekit/gstreamer:${version}-dev"
+          if ! grep -qxF "$expected" .oss-scanner/Dockerfile; then
+            echo "::error file=.oss-scanner/Dockerfile::expected '$expected' to match .gst-version" >&2
+            grep -n '^FROM livekit/gstreamer:' .oss-scanner/Dockerfile >&2 || true
+            exit 1
+          fi
