@@ -251,38 +251,6 @@ func (s *WebSource) launchChrome(ctx context.Context, p *config.PipelineConfig) 
 
 	logger.Debugw("launching chrome", "url", webUrl, "sandbox", p.EnableChromeSandbox, "insecure", p.Insecure)
 
-	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), chromeOptions(p)...)
-
-	var err error
-	var retryable bool
-	for i := range chromeRetries {
-		if i > 0 {
-			logger.Debugw("relaunching chrome", "attempt", i+1, "after", chromeRetryDelay)
-			time.Sleep(chromeRetryDelay)
-		}
-
-		chromeCtx, chromeCancel := chromedp.NewContext(allocCtx, chromedp.WithErrorf(chromedpErrorf))
-		s.closeChrome = func() {
-			chromeCancel()
-			allocCancel()
-		}
-
-		err, retryable = s.navigate(chromeCtx, chromeCancel, webUrl)
-		if !retryable {
-			break
-		}
-
-		// tear down this Chrome before retrying. Otherwise it stays alive on its
-		// error page, auto-reloads the URL ~1s later, and rejoins the room with the
-		// same identity as the retry's Chrome, which is evicted as a duplicate identity.
-		chromeCancel()
-	}
-
-	return err
-}
-
-// chromeOptions returns the Chrome launch flags, with p.ChromeFlags applied last.
-func chromeOptions(p *config.PipelineConfig) []chromedp.ExecAllocatorOption {
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
@@ -336,7 +304,34 @@ func chromeOptions(p *config.PipelineConfig) []chromedp.ExecAllocatorOption {
 		opts = append(opts, chromedp.Flag(k, v))
 	}
 
-	return opts
+	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
+
+	var err error
+	var retryable bool
+	for i := range chromeRetries {
+		if i > 0 {
+			logger.Debugw("relaunching chrome", "attempt", i+1, "after", chromeRetryDelay)
+			time.Sleep(chromeRetryDelay)
+		}
+
+		chromeCtx, chromeCancel := chromedp.NewContext(allocCtx, chromedp.WithErrorf(chromedpErrorf))
+		s.closeChrome = func() {
+			chromeCancel()
+			allocCancel()
+		}
+
+		err, retryable = s.navigate(chromeCtx, chromeCancel, webUrl)
+		if !retryable {
+			break
+		}
+
+		// tear down this Chrome before retrying. Otherwise it stays alive on its
+		// error page, auto-reloads the URL ~1s later, and rejoins the room with the
+		// same identity as the retry's Chrome, which is evicted as a duplicate identity.
+		chromeCancel()
+	}
+
+	return err
 }
 
 func (s *WebSource) navigate(chromeCtx context.Context, chromeCancel context.CancelFunc, webUrl string) (error, bool) {
