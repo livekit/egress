@@ -14,21 +14,22 @@ if [[ -z "${NINJA_JOBS:-}" ]]; then
   NINJA_JOBS=4
 fi
 
+# libsrt derives its build type from ENABLE_DEBUG and overrides CMAKE_BUILD_TYPE: 2 is RelWithDebInfo.
 if [[ $DEBUG == 'true' ]]; then
   if [[ $OPTIMIZATIONS == 'true' ]]; then
-    srt_buildtype=RelWithDebInfo
+    srt_debug=2
   else
-    srt_buildtype=Debug
+    srt_debug=ON
   fi
 else
-  srt_buildtype=Release
+  srt_debug=OFF
 fi
 
 pushd srt
 rm -rf build
 cmake -S . -B build -G Ninja \
   -D CMAKE_INSTALL_PREFIX=/usr \
-  -D CMAKE_BUILD_TYPE=$srt_buildtype \
+  -D ENABLE_DEBUG=$srt_debug \
   -D USE_ENCLIB=openssl-evp \
   -D ENABLE_APPS=OFF \
   -D ENABLE_STATIC=OFF
