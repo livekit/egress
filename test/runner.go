@@ -173,6 +173,10 @@ func NewRunner(t *testing.T) *Runner {
 	conf.AudioTempoController.AdjustmentRate = 0.05
 	// short grace so the pulse sink reaper edge case completes quickly
 	conf.PulseSinkReapGraceSec = 3
+	if conf.ChromeFlags == nil {
+		conf.ChromeFlags = make(map[string]interface{})
+	}
+	conf.ChromeFlags["host-resolver-rules"] = fmt.Sprintf("MAP %s %s", plainHTTPHost, webFixtureAddr())
 
 	r.ServiceConfig = conf
 
