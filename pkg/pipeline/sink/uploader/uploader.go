@@ -280,7 +280,6 @@ func (u *Uploader) uploadTimeout(size int64) time.Duration {
 }
 
 func uploadErrorStatus(err error) string {
-	// Checked first: a throttled upload retries until its deadline, so it carries a 4xx as well.
 	if errors.Is(err, errUploadTimeout) {
 		return "timeout"
 	}
