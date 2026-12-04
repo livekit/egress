@@ -16,6 +16,7 @@ package uploader
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"strings"
@@ -33,6 +34,8 @@ import (
 	"github.com/livekit/psrpc"
 	"github.com/livekit/storage"
 )
+
+var errUploadTimeout = errors.New("upload deadline exceeded")
 
 const (
 	presignedExpiration = time.Hour * 24 * 7 // 7 days
@@ -277,6 +280,10 @@ func (u *Uploader) uploadTimeout(size int64) time.Duration {
 }
 
 func uploadErrorStatus(err error) string {
+	// Checked first: a throttled upload retries until its deadline, so it carries a 4xx as well.
+	if errors.Is(err, errUploadTimeout) {
+		return "timeout"
+	}
 	var statusErr *storage.ErrorWithStatusCode
 	if errors.As(err, &statusErr) {
 		switch {
@@ -318,11 +325,13 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 		fileSize = fi.Size()
 	}
 	// SDK retries (GCS above all) run until the context ends, so an upload needs a deadline.
-	ctx, cancel := context.WithTimeout(context.Background(), u.uploadTimeout(fileSize))
+	timeout := u.uploadTimeout(fileSize)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	location, size, err = s.UploadFile(ctx, storageFilepath, localFilepath, storage.PutOptions{ContentType: string(outputType)})
 	if err != nil {
+		err = deadlineError(ctx, err, timeout)
 		// The SDK's error is logged; the egress reports a summary of it.
 		logger.Warnw("upload failed", err, "storage", s.name, "storageFilepath", storageFilepath)
 		return "", 0, uploadFailed(s.conf, s.name, err)
@@ -335,6 +344,7 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	if s.conf.GeneratePresignedUrl {
 		location, err = s.PresignedURL(ctx, storageFilepath, presignedExpiration)
 		if err != nil {
+			err = deadlineError(ctx, err, timeout)
 			logger.Warnw("presigned url failed", err, "storage", s.name, "storageFilepath", storageFilepath)
 			return "", 0, uploadFailed(s.conf, s.name, err)
 		}
@@ -345,4 +355,12 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 
 	return location, size, nil
+}
+
+// deadlineError marks err as caused by the upload deadline once it has passed.
+func deadlineError(ctx context.Context, err error, timeout time.Duration) error {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w after %s: %w", errUploadTimeout, timeout, err)
 }

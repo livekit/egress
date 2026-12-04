@@ -164,12 +164,13 @@ func ociPrivateKeyPEM(t *testing.T) string {
 
 func TestUploadErrorHasStatusCode(t *testing.T) {
 	cases := []struct {
-		name       string
-		statusCode int
+		name         string
+		statusCode   int
+		metricStatus string
 	}{
-		{"forbidden", http.StatusForbidden},
-		{"internal server error", http.StatusInternalServerError},
-		{"unknown origin error", 520},
+		{"forbidden", http.StatusForbidden, "4xx"},
+		{"internal server error", http.StatusInternalServerError, "5xx"},
+		{"unknown origin error", 520, "5xx"},
 	}
 
 	for _, tc := range cases {
@@ -201,6 +202,7 @@ func TestUploadErrorHasStatusCode(t *testing.T) {
 			require.ErrorAs(t, err, &statusErr)
 			require.Equal(t, tc.statusCode, statusErr.StatusCode)
 			require.True(t, errors.IsDestinationError(err))
+			require.Equal(t, tc.metricStatus, uploadErrorStatus(err))
 		})
 	}
 }
@@ -455,9 +457,10 @@ func TestUploadDeadlineEndsThrottledUpload(t *testing.T) {
 		require.NoError(t, err)
 
 		backup, err := uploadWithin(t, u, 10*time.Second)
-		require.Error(t, err)
+		require.ErrorIs(t, err, errUploadTimeout)
 		require.False(t, backup)
 		require.Greater(t, requests.Load(), int32(1), "the upload was not retried")
+		require.Equal(t, "timeout", uploadErrorStatus(err))
 	})
 
 	t.Run("backup", func(t *testing.T) {
@@ -469,6 +472,29 @@ func TestUploadDeadlineEndsThrottledUpload(t *testing.T) {
 		require.True(t, backup)
 		require.FileExists(t, "uploaded.ts")
 	})
+}
+
+func TestUploadDeadlineEndsStalledUpload(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	stop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	t.Cleanup(server.Close)
+	// Close waits for handlers, and the client may keep the stalled connection open.
+	t.Cleanup(func() { close(stop) })
+
+	u, err := New(s3StubConfig(server.URL), nil, config.UploadConfig{Timeout: 500 * time.Millisecond}, nil, nil, &livekit.EgressInfo{})
+	require.NoError(t, err)
+
+	_, err = uploadWithin(t, u, 10*time.Second)
+	require.ErrorIs(t, err, errUploadTimeout)
+	require.Equal(t, "timeout", uploadErrorStatus(err))
 }
 
 func TestUploadTimeoutScalesWithSize(t *testing.T) {
