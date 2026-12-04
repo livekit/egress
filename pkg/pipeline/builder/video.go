@@ -204,6 +204,7 @@ func (b *VideoBin) onTrackRemoved(trackID string) {
 		return
 	}
 	departed := b.pads[name]
+	crop := b.crops[name]
 	delete(b.names, trackID)
 	delete(b.pads, name)
 	delete(b.muted, name)
@@ -234,6 +235,13 @@ func (b *VideoBin) onTrackRemoved(trackID string) {
 	if departed != nil && b.conf.Compositing {
 		if err := departed.SetProperty("alpha", 0.0); err != nil {
 			logger.Warnw("failed to hide departed pad", err, "name", name)
+		}
+	}
+
+	// the bin carries frames until its EOS, and a crop measured against the last source size rejects a smaller one
+	if crop != nil {
+		if err := setCrop(crop, 0, 0, 0, 0); err != nil {
+			logger.Warnw("failed to reset departed crop", err, "name", name)
 		}
 	}
 
@@ -912,7 +920,10 @@ func (b *VideoBin) setCropLocked(name string, left, right, top, bottom int) erro
 	if !ok {
 		return nil
 	}
+	return setCrop(crop, left, right, top, bottom)
+}
 
+func setCrop(crop *gst.Element, left, right, top, bottom int) error {
 	if err := crop.SetProperty("left", left); err != nil {
 		return errors.ErrGstPipelineError(err)
 	}
