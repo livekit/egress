@@ -237,6 +237,21 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 				}
 			})
 
+			// flvmux pushes its codec data and end-of-stream tags as buffer lists
+			proxy.SetChainListFunction(func(self *gst.Pad, _ *gst.Object, list *gst.BufferList) gst.FlowReturn {
+				list.Ref()
+
+				links, _ := self.GetInternalLinks()
+				switch {
+				case len(links) != 1:
+					return gst.FlowNotLinked
+				case links[0].PushList(list) == gst.FlowEOS:
+					return gst.FlowEOS
+				default:
+					return gst.FlowOK
+				}
+			})
+
 		case types.OutputTypeSRT:
 			proxy.SetChainListFunction(func(self *gst.Pad, _ *gst.Object, list *gst.BufferList) gst.FlowReturn {
 				list.Ref()
