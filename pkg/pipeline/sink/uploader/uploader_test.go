@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -52,7 +53,7 @@ func TestUploader(t *testing.T) {
 	}
 
 	info := &livekit.EgressInfo{}
-	u, err := New(primary, backup, nil, nil, info)
+	u, err := New(primary, backup, config.UploadConfig{}, nil, nil, info)
 	require.NoError(t, err)
 
 	filepath := "uploader_test.go"
@@ -190,7 +191,7 @@ func TestUploadErrorHasStatusCode(t *testing.T) {
 				},
 			}
 
-			u, err := New(primary, nil, nil, nil, &livekit.EgressInfo{})
+			u, err := New(primary, nil, config.UploadConfig{}, nil, nil, &livekit.EgressInfo{})
 			require.NoError(t, err)
 
 			_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
@@ -231,7 +232,7 @@ func TestBackupUploadErrorIsNotDestinationError(t *testing.T) {
 	backup := s3Config(newStatusServer(http.StatusInternalServerError).URL)
 
 	t.Run("primary and backup fail", func(t *testing.T) {
-		u, err := New(primary, backup, nil, nil, &livekit.EgressInfo{})
+		u, err := New(primary, backup, config.UploadConfig{}, nil, nil, &livekit.EgressInfo{})
 		require.NoError(t, err)
 
 		_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
@@ -240,9 +241,9 @@ func TestBackupUploadErrorIsNotDestinationError(t *testing.T) {
 	})
 
 	t.Run("backup fails after primary failover", func(t *testing.T) {
-		u, err := New(primary, backup, nil, nil, &livekit.EgressInfo{})
+		u, err := New(primary, backup, config.UploadConfig{}, nil, nil, &livekit.EgressInfo{})
 		require.NoError(t, err)
-		u.primaryFailed.Store(true)
+		useBackup(u)
 
 		_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 		require.Error(t, err)
@@ -330,9 +331,11 @@ func TestStorageFailureErrorCode(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			u, err := New(tc.primary, tc.backup, nil, nil, &livekit.EgressInfo{})
+			u, err := New(tc.primary, tc.backup, config.UploadConfig{}, nil, nil, &livekit.EgressInfo{})
 			if err == nil {
-				u.primaryFailed.Store(tc.primaryFailed)
+				if tc.primaryFailed {
+					useBackup(u)
+				}
 				_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 			}
 			require.Error(t, err)
@@ -365,7 +368,7 @@ func TestUploadToBlockedRequestStorage(t *testing.T) {
 			MaxRetries:            5,
 			BlockPrivateAddresses: true,
 		},
-	}, nil, nil, nil, &livekit.EgressInfo{})
+	}, nil, config.UploadConfig{}, nil, nil, &livekit.EgressInfo{})
 	require.NoError(t, err)
 
 	start := time.Now()
@@ -383,10 +386,179 @@ func TestUploadRefusesKeyOutsidePrefix(t *testing.T) {
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile("local", []byte("x"), 0644))
 
-	u, err := New(&config.StorageConfig{Prefix: "p"}, nil, nil, nil, nil)
+	u, err := New(&config.StorageConfig{Prefix: "p"}, nil, config.UploadConfig{}, nil, nil, nil)
 	require.NoError(t, err)
 
 	_, _, err = u.Upload("local", "../p_other/x", "text/plain", false)
 	require.Error(t, err)
 	require.NoFileExists(t, "p_other/x")
+}
+
+func useBackup(u *Uploader) {
+	u.primaryRetryAt.Store(time.Now().Add(time.Hour).UnixNano())
+}
+
+func s3StubConfig(endpoint string) *config.StorageConfig {
+	return &config.StorageConfig{
+		S3: &storage.S3Config{
+			AccessKey:      "test",
+			Secret:         "test",
+			Region:         "us-east-1",
+			Bucket:         "test-bucket",
+			Endpoint:       endpoint,
+			ForcePathStyle: true,
+			MaxRetries:     1,
+		},
+	}
+}
+
+// uploadWithin fails the test if the upload is still running after limit.
+func uploadWithin(t *testing.T, u *Uploader, limit time.Duration) (bool, error) {
+	t.Helper()
+
+	type result struct {
+		backup bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		_, _, backup, err := u.UploadWithDestination("segment.ts", "uploaded.ts", "text/plain", false)
+		done <- result{backup, err}
+	}()
+
+	select {
+	case r := <-done:
+		return r.backup, r.err
+	case <-time.After(limit):
+		t.Fatalf("upload still running after %s", limit)
+		return false, nil
+	}
+}
+
+// GCS retries a throttled single-request upload until its context ends.
+func TestUploadDeadlineEndsThrottledUpload(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+
+	primary := &config.StorageConfig{GCP: &storage.GCPConfig{Bucket: "test-bucket", Endpoint: server.URL}}
+	limits := config.UploadConfig{Timeout: 500 * time.Millisecond}
+
+	t.Run("no backup", func(t *testing.T) {
+		u, err := New(primary, nil, limits, nil, nil, &livekit.EgressInfo{})
+		require.NoError(t, err)
+
+		backup, err := uploadWithin(t, u, 10*time.Second)
+		require.Error(t, err)
+		require.False(t, backup)
+		require.Greater(t, requests.Load(), int32(1), "the upload was not retried")
+	})
+
+	t.Run("backup", func(t *testing.T) {
+		u, err := New(primary, &config.StorageConfig{}, limits, nil, nil, &livekit.EgressInfo{})
+		require.NoError(t, err)
+
+		backup, err := uploadWithin(t, u, 10*time.Second)
+		require.NoError(t, err)
+		require.True(t, backup)
+		require.FileExists(t, "uploaded.ts")
+	})
+}
+
+func TestUploadTimeoutScalesWithSize(t *testing.T) {
+	u, err := New(nil, nil, config.UploadConfig{Timeout: 30 * time.Second, MinThroughput: 1 << 20}, nil, nil, nil)
+	require.NoError(t, err)
+
+	require.Equal(t, 30*time.Second, u.uploadTimeout(0))
+	require.Equal(t, 30*time.Second+1500*time.Millisecond, u.uploadTimeout(3<<19))
+	require.Equal(t, 30*time.Second+10240*time.Second, u.uploadTimeout(10<<30), "overflowed")
+}
+
+// After the primary fails, uploads go to backup for the cooldown, then the primary is tried again.
+func TestBackupCooldown(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	var healthy atomic.Bool
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		if !healthy.Load() {
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	cooldown := 500 * time.Millisecond
+	u, err := New(s3StubConfig(server.URL), &config.StorageConfig{}, config.UploadConfig{BackupCooldown: cooldown}, nil, nil, &livekit.EgressInfo{})
+	require.NoError(t, err)
+
+	upload := func() bool {
+		t.Helper()
+		backup, err := uploadWithin(t, u, 10*time.Second)
+		require.NoError(t, err)
+		return backup
+	}
+
+	require.True(t, upload(), "primary failure did not move to backup")
+	require.True(t, u.UsingBackup())
+
+	healthy.Store(true)
+	sent := requests.Load()
+	require.True(t, upload(), "left backup during the cooldown")
+	require.Equal(t, sent, requests.Load(), "primary tried during the cooldown")
+
+	time.Sleep(cooldown)
+	require.False(t, upload(), "primary not tried after the cooldown")
+	require.False(t, u.UsingBackup())
+	require.False(t, upload())
+}
+
+// Once the cooldown ends, one upload tries the primary while the others go to backup.
+func TestBackupCooldownSingleProbe(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		time.Sleep(200 * time.Millisecond)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+
+	cooldown := 100 * time.Millisecond
+	u, err := New(s3StubConfig(server.URL), &config.StorageConfig{}, config.UploadConfig{BackupCooldown: cooldown}, nil, nil, nil)
+	require.NoError(t, err)
+
+	backup, err := uploadWithin(t, u, 10*time.Second)
+	require.NoError(t, err)
+	require.True(t, backup)
+
+	time.Sleep(cooldown)
+	sent := requests.Load()
+
+	const uploads = 5
+	errs := make(chan error, uploads)
+	for i := range uploads {
+		go func() {
+			_, _, _, err := u.UploadWithDestination("segment.ts", fmt.Sprintf("uploaded-%d.ts", i), "text/plain", false)
+			errs <- err
+		}()
+	}
+	for range uploads {
+		select {
+		case err := <-errs:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("upload still running after 10s")
+		}
+	}
+	require.Equal(t, sent+1, requests.Load(), "primary tries after one cooldown")
 }

@@ -39,6 +39,14 @@ type StorageConfig struct {
 	FromRequest bool `yaml:"-"`
 }
 
+// UploadConfig bounds each upload and sets how long uploads go to backup storage after the primary fails.
+// Zero values take the uploader's defaults.
+type UploadConfig struct {
+	Timeout        time.Duration `yaml:"timeout"`         // time allowed for an upload on top of sending it at MinThroughput
+	MinThroughput  int64         `yaml:"min_throughput"`  // slowest expected upload rate, in bytes per second
+	BackupCooldown time.Duration `yaml:"backup_cooldown"` // how long uploads go to backup before the primary is tried again
+}
+
 func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageConfig, error) {
 	sc := &StorageConfig{FromRequest: true}
 	if p.StorageConfig != nil {

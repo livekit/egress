@@ -34,12 +34,22 @@ import (
 	"github.com/livekit/storage"
 )
 
-const presignedExpiration = time.Hour * 24 * 7 // 7 days
+const (
+	presignedExpiration = time.Hour * 24 * 7 // 7 days
+
+	defaultUploadTimeout        = 30 * time.Second
+	defaultUploadMinThroughput  = 1 << 20 // 1 MiB/s
+	defaultUploadBackupCooldown = time.Minute
+)
 
 type Uploader struct {
-	primary         *store
-	backup          *store
-	primaryFailed   atomic.Bool
+	primary        *store
+	backup         *store
+	timeout        time.Duration
+	minThroughput  int64
+	backupCooldown time.Duration
+	// primaryRetryAt is when the primary is next tried, in unix nanoseconds; zero while it is in use.
+	primaryRetryAt  atomic.Int64
 	disabled        atomic.Bool
 	info            *livekit.EgressInfo
 	monitor         *stats.HandlerMonitor
@@ -58,7 +68,13 @@ type store struct {
 	hasCustomEndpoint bool
 }
 
-func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, storageObserver config.StorageObserver, info *livekit.EgressInfo) (*Uploader, error) {
+func New(
+	primary, backup *config.StorageConfig,
+	conf config.UploadConfig,
+	monitor *stats.HandlerMonitor,
+	storageObserver config.StorageObserver,
+	info *livekit.EgressInfo,
+) (*Uploader, error) {
 	p, err := getUploader(primary)
 	if err != nil {
 		return nil, err
@@ -66,9 +82,21 @@ func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, s
 
 	u := &Uploader{
 		primary:         p,
+		timeout:         conf.Timeout,
+		minThroughput:   conf.MinThroughput,
+		backupCooldown:  conf.BackupCooldown,
 		info:            info,
 		monitor:         monitor,
 		storageObserver: storageObserver,
+	}
+	if u.timeout <= 0 {
+		u.timeout = defaultUploadTimeout
+	}
+	if u.minThroughput <= 0 {
+		u.minThroughput = defaultUploadMinThroughput
+	}
+	if u.backupCooldown <= 0 {
+		u.backupCooldown = defaultUploadBackupCooldown
 	}
 
 	if backup != nil {
@@ -153,13 +181,16 @@ func (u *Uploader) UploadWithDestination(
 	}
 
 	var primaryErr error
-	if !u.primaryFailed.Load() {
+	if u.tryPrimary() {
 		start := time.Now()
 		location, size, err := u.upload(localFilepath, storageFilepath, outputType, true)
 		elapsed := time.Since(start)
 		if err == nil {
 			if u.monitor != nil {
 				u.monitor.IncUploadCountSuccess(string(outputType), u.primary.hasCustomEndpoint, float64(elapsed.Milliseconds()))
+			}
+			if u.primaryRetryAt.Swap(0) != 0 {
+				logger.Infow("primary storage recovered, leaving backup storage", "storage", u.primary.name)
 			}
 			if deleteAfterUpload {
 				_ = os.Remove(localFilepath)
@@ -171,12 +202,22 @@ func (u *Uploader) UploadWithDestination(
 		}
 		primaryErr = err
 		if u.backup != nil {
-			u.primaryFailed.Store(true)
-			logger.Warnw("primary upload failed, switching to backup storage", err,
-				"storage", u.primary.name,
-				"outputType", outputType,
-				"storageFilepath", storageFilepath,
-			)
+			retryAt := time.Now().Add(u.backupCooldown)
+			if u.primaryRetryAt.Swap(retryAt.UnixNano()) == 0 {
+				logger.Warnw("primary upload failed, switching to backup storage", err,
+					"storage", u.primary.name,
+					"outputType", outputType,
+					"storageFilepath", storageFilepath,
+					"retryIn", u.backupCooldown,
+				)
+			} else {
+				logger.Infow("primary upload failed, staying on backup storage",
+					"error", err,
+					"storage", u.primary.name,
+					"storageFilepath", storageFilepath,
+					"retryIn", u.backupCooldown,
+				)
+			}
 		}
 	}
 
@@ -205,9 +246,34 @@ func (u *Uploader) UploadWithDestination(
 	return "", 0, false, primaryErr
 }
 
-// PrimaryFailed reports whether this uploader has fallen back to backup storage.
-func (u *Uploader) PrimaryFailed() bool {
-	return u.primaryFailed.Load()
+// tryPrimary reports whether an upload should go to the primary. While uploads go to
+// backup, one upload per cooldown is let through to see whether the primary has recovered.
+func (u *Uploader) tryPrimary() bool {
+	if u.backup == nil {
+		return true
+	}
+	retryAt := u.primaryRetryAt.Load()
+	if retryAt == 0 {
+		return true
+	}
+	now := time.Now()
+	if now.UnixNano() < retryAt {
+		return false
+	}
+	return u.primaryRetryAt.CompareAndSwap(retryAt, now.Add(u.backupCooldown).UnixNano())
+}
+
+// UsingBackup reports whether uploads are currently going to backup storage.
+func (u *Uploader) UsingBackup() bool {
+	return u.primaryRetryAt.Load() != 0
+}
+
+// uploadTimeout allows the configured timeout plus the time to send size bytes at the minimum throughput.
+func (u *Uploader) uploadTimeout(size int64) time.Duration {
+	tp := u.minThroughput
+	return u.timeout +
+		time.Duration(size/tp)*time.Second +
+		time.Duration(size%tp)*time.Second/time.Duration(tp)
 }
 
 func uploadErrorStatus(err error) string {
@@ -247,7 +313,15 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 	storageFilepath = key
 
-	location, size, err = s.UploadFile(context.Background(), storageFilepath, localFilepath, storage.PutOptions{ContentType: string(outputType)})
+	var fileSize int64
+	if fi, statErr := os.Stat(localFilepath); statErr == nil {
+		fileSize = fi.Size()
+	}
+	// SDK retries (GCS above all) run until the context ends, so an upload needs a deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), u.uploadTimeout(fileSize))
+	defer cancel()
+
+	location, size, err = s.UploadFile(ctx, storageFilepath, localFilepath, storage.PutOptions{ContentType: string(outputType)})
 	if err != nil {
 		// The SDK's error is logged; the egress reports a summary of it.
 		logger.Warnw("upload failed", err, "storage", s.name, "storageFilepath", storageFilepath)
@@ -259,7 +333,7 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 
 	if s.conf.GeneratePresignedUrl {
-		location, err = s.PresignedURL(context.Background(), storageFilepath, presignedExpiration)
+		location, err = s.PresignedURL(ctx, storageFilepath, presignedExpiration)
 		if err != nil {
 			logger.Warnw("presigned url failed", err, "storage", s.name, "storageFilepath", storageFilepath)
 			return "", 0, uploadFailed(s.conf, s.name, err)
