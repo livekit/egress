@@ -117,6 +117,12 @@ func (p *PipelineConfig) getFilenameInfo() (string, map[string]string) {
 		replacements["{room_id}"] = p.Info.RoomId
 		replacements["{time}"] = now.Format("2006-01-02T150405")
 		replacements["{utc}"] = utc
+		if p.RequestType == types.RequestTypeMedia {
+			if identity := p.SourceIdentity(); identity != "" {
+				replacements["{publisher_identity}"] = identity
+			}
+			return p.MediaFileIdentifier(p.Info.RoomName), replacements
+		}
 		return strings.ReplaceAll(p.Info.RoomName, "/", "_"), replacements
 	}
 
@@ -124,6 +130,21 @@ func (p *PipelineConfig) getFilenameInfo() (string, map[string]string) {
 	replacements["{utc}"] = utc
 
 	return "web", replacements
+}
+
+// MediaFileIdentifier names a media request's output when its path has no filename
+func (p *PipelineConfig) MediaFileIdentifier(roomName string) string {
+	if id := p.SingleTrackID(); id != "" {
+		return id
+	}
+	if identity := p.SourceIdentity(); identity != "" {
+		// identities are only unique within a room
+		return strings.ReplaceAll(roomName+"-"+identity, "/", "_")
+	}
+	if p.Passthrough {
+		return p.TrackID
+	}
+	return strings.ReplaceAll(roomName, "/", "_")
 }
 
 func (o *FileConfig) updateFilepath(p *PipelineConfig, identifier string, replacements map[string]string) error {

@@ -71,6 +71,7 @@ const (
 	OpPlaying                       // GStreamer pipeline is playing
 	OpSetTimeProvider               // set time provider for PTS calculation
 	OpClose                         // shutdown, drain and exit worker
+	OpUnpublished                   // single-track target unpublished, end once no writer remains
 )
 
 func (o OpType) String() string {
@@ -87,6 +88,8 @@ func (o OpType) String() string {
 		return "SetTimeProvider"
 	case OpClose:
 		return "Close"
+	case OpUnpublished:
+		return "Unpublished"
 	default:
 		return "Unknown"
 	}
@@ -101,6 +104,7 @@ type Operation struct {
 	Generation        uint64
 	TimeProvider      gstreamer.TimeProvider
 	ResultChan        chan<- subscriptionResult // for init coordination (nil after init)
+	Restarting        bool
 }
 
 // workerState holds the mutable state for a single track worker.
@@ -362,6 +366,9 @@ func (s *SDKSource) processIdleOp(w *trackWorker, trackID string, state *workerS
 		logger.Warnw("invalid op in IDLE", nil, "trackID", trackID, "op", op.Type.String(), "generation", op.Generation)
 	case OpClose:
 		return true
+	case OpUnpublished:
+		logger.Debugw("track unpublished", "trackID", trackID)
+		s.finished()
 	case OpSetTimeProvider, OpUnsubscribe, OpFinished:
 		logger.Warnw("invalid op in IDLE", nil, "trackID", trackID, "op", op.Type.String())
 	}
@@ -398,19 +405,19 @@ func (s *SDKSource) processActiveOp(_ *trackWorker, trackID string, state *worke
 
 	case OpUnsubscribe:
 		state.state = TrackStateCleaning
-		s.startCleanup(trackID, state)
+		s.startCleanup(trackID, state, op.Restarting)
 
 	case OpFinished:
 		// StreamStopped - immediate cleanup
 		state.state = TrackStateCleaning
-		s.doCleanup(trackID, state)
+		s.doCleanup(trackID, state, false)
 	}
 	return false
 }
 
 // Cleanup functions
 
-func (s *SDKSource) startCleanup(trackID string, state *workerState) {
+func (s *SDKSource) startCleanup(trackID string, state *workerState, restarting bool) {
 	writer := state.writer
 	writer.OnUnsubscribed()
 
@@ -423,10 +430,10 @@ func (s *SDKSource) startCleanup(trackID string, state *workerState) {
 		writer.Drain(false)
 	}
 
-	s.doCleanup(trackID, state)
+	s.doCleanup(trackID, state, restarting)
 }
 
-func (s *SDKSource) doCleanup(trackID string, state *workerState) {
+func (s *SDKSource) doCleanup(trackID string, state *workerState, restarting bool) {
 	writer := state.writer
 	if writer == nil {
 		// Already cleaned up (defensive guard for future code paths)
@@ -437,7 +444,7 @@ func (s *SDKSource) doCleanup(trackID string, state *workerState) {
 
 	// Blocking cleanup - only affects this track's worker
 	active := s.active.Dec()
-	shouldContinue := !s.Passthrough &&
+	shouldContinue := !s.Passthrough && (s.singleTrackID == "" || restarting) &&
 		(s.RequestType == types.RequestTypeParticipant ||
 			s.RequestType == types.RequestTypeRoomComposite ||
 			s.RequestType == types.RequestTypeTemplate ||
