@@ -9,6 +9,34 @@ sed -i 's/^        !strcmp (in_plugin->name, "av1")/        !strcmp (in_plugin->
   gst-libav/ext/libav/gstavviddec.c
 grep -q '^        !strcmp (in_plugin->name, "hevc") ||$' gst-libav/ext/libav/gstavviddec.c
 
+if [[ -z "${NINJA_JOBS:-}" ]]; then
+  # Limit to 4 jobs to avoid OOM issues
+  NINJA_JOBS=4
+fi
+
+# libsrt derives its build type from ENABLE_DEBUG and overrides CMAKE_BUILD_TYPE: 2 is RelWithDebInfo.
+if [[ $DEBUG == 'true' ]]; then
+  if [[ $OPTIMIZATIONS == 'true' ]]; then
+    srt_debug=2
+  else
+    srt_debug=ON
+  fi
+else
+  srt_debug=OFF
+fi
+
+pushd srt
+rm -rf build
+cmake -S . -B build -G Ninja \
+  -D CMAKE_INSTALL_PREFIX=/usr \
+  -D ENABLE_DEBUG=$srt_debug \
+  -D USE_ENCLIB=openssl-evp \
+  -D ENABLE_APPS=OFF \
+  -D ENABLE_STATIC=OFF
+ninja -j "${NINJA_JOBS}" -C build install
+DESTDIR=/compiled-binaries ninja -j "${NINJA_JOBS}" -C build install
+popd
+
 for repo in gstreamer libnice gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav; do
   pushd $repo
 
@@ -31,7 +59,7 @@ for repo in gstreamer libnice gst-plugins-base gst-plugins-good gst-plugins-bad 
   elif [[ $repo == "gst-plugins-good" ]]; then
     opts="$opts -D examples=disabled -D pulse=enabled -D qt5=disabled"
   elif [[ $repo == "gst-plugins-bad" ]]; then
-    opts="$opts -D gpl=enabled -D examples=disabled -D introspection=disabled"
+    opts="$opts -D gpl=enabled -D examples=disabled -D introspection=disabled -D srt=enabled"
   elif [[ $repo == "gst-plugins-ugly" ]]; then
     opts="$opts -D gpl=enabled"
   fi
@@ -49,11 +77,6 @@ for repo in gstreamer libnice gst-plugins-base gst-plugins-good gst-plugins-bad 
   rm -rf build
   meson setup build $opts
 
-  if [[ -z "${NINJA_JOBS:-}" ]]; then
-    # Limit to 4 jobs to avoid OOM issues
-    NINJA_JOBS=4
-  fi
-
   # This is needed for other plugins to be built properly
   ninja -j "${NINJA_JOBS}" -C build install
   # This is where we'll grab build artifacts from
@@ -62,3 +85,6 @@ for repo in gstreamer libnice gst-plugins-base gst-plugins-good gst-plugins-bad 
 done
 
 gst-inspect-1.0
+
+gst-inspect-1.0 srtsink > /dev/null
+gst-inspect-1.0 srtsrc > /dev/null

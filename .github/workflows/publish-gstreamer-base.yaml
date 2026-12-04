@@ -28,6 +28,7 @@ env:
   GST_VERSION: "${{ inputs.version }}"
   IMAGE_TAG: "${{ inputs.image_tag || inputs.version }}"
   LIBNICE_VERSION: "0.1.21"
+  LIBSRT_VERSION: "1.5.7"
 
 jobs:
   base-gstreamer-build:
@@ -58,6 +59,7 @@ jobs:
           build-args: |
             GSTREAMER_VERSION=${{ env.GST_VERSION }}
             LIBNICE_VERSION=${{ env.LIBNICE_VERSION }}
+            LIBSRT_VERSION=${{ env.LIBSRT_VERSION }}
           file: ./build/gstreamer/Dockerfile-base
           tags: livekit/gstreamer:${{ env.IMAGE_TAG }}-base-${{ inputs.arch }}
 
