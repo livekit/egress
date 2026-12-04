@@ -195,6 +195,20 @@ func (r *Runner) testEdgeCases(t *testing.T) {
 				custom: r.testRtmpPublishReject,
 			},
 
+			// Web page on a public hostname served only over plain HTTP
+
+			{
+				name:        "WebPlainHTTP",
+				requestType: types.RequestTypeWeb,
+				publishOptions: publishOptions{
+					videoOnly: true,
+				},
+				webUrl: plainHTTPWebURL(),
+				fileOptions: &fileOptions{
+					filename: "web_plain_http_{time}",
+				},
+			},
+
 			// SRT output with no valid urls
 
 			{

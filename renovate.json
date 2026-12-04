@@ -94,6 +94,13 @@
       "separateMinorPatch": true
     },
     {
+      "description": "The OSS scanner's GStreamer tag is updated by the custom manager below, in the same PR as .gst-version",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": [".oss-scanner/Dockerfile"],
+      "matchPackageNames": ["livekit/gstreamer"],
+      "enabled": false
+    },
+    {
       "matchPackageNames": [
         "livekit/chrome-installer"
       ],
@@ -119,6 +126,18 @@
         "/(^|/)\\.gst-version$/"
       ],
       "matchStrings": ["^(?<currentValue>\\d+\\.\\d+\\.\\d+(?:-\\d+)?)"],
+      "extractVersionTemplate": "^(?<version>\\d+\\.\\d+\\.\\d+(?:-\\d+)?)-dev$",
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "livekit/gstreamer",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<build>\\d+))?$"
+    },
+    {
+      "description": "The OSS scanner passes no build args, so its Dockerfile repeats the .gst-version pin. Same lookup as above, so both land in the same PR.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)\\.oss-scanner/Dockerfile$/"
+      ],
+      "matchStrings": ["FROM livekit/gstreamer:(?<currentValue>\\d+\\.\\d+\\.\\d+(?:-\\d+)?)-dev"],
       "extractVersionTemplate": "^(?<version>\\d+\\.\\d+\\.\\d+(?:-\\d+)?)-dev$",
       "datasourceTemplate": "docker",
       "depNameTemplate": "livekit/gstreamer",

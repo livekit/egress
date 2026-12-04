@@ -43,23 +43,37 @@ const (
 	webFixture      = "BigBuckBunny_320x180.mp4"
 )
 
-// webURL serves the vendored Big Buck Bunny clip from a localhost file server
-// (rooted at the media-samples dir) and returns its URL, starting the server
+// webFixtureAddr serves the vendored Big Buck Bunny clip from a localhost file server
+// (rooted at the media-samples dir) and returns its address, starting the server
 // once on first use. The web egress tests previously navigated Chrome to this
 // clip on download.blender.org, which now 404s (upstream removed the loose
 // .mp4); serving it locally removes that external dependency.
-var webURL = sync.OnceValue(func() string {
+var webFixtureAddr = sync.OnceValue(func() string {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		panic(fmt.Sprintf("failed to start web fixture server: %v", err))
 	}
 	go func() { _ = http.Serve(ln, http.FileServer(http.Dir(mediaSamplesDir))) }()
-	return fmt.Sprintf("http://%s/%s", ln.Addr(), webFixture)
+	return ln.Addr().String()
 })
+
+func webURL() string {
+	return fmt.Sprintf("http://%s/%s", webFixtureAddr(), webFixture)
+}
+
+// plainHTTPHost is a public hostname that Chrome resolves to the web fixture server (see NewRunner).
+const plainHTTPHost = "plain-http.example.com"
+
+func plainHTTPWebURL() string {
+	return fmt.Sprintf("http://%s/%s", plainHTTPHost, webFixture)
+}
 
 type testCase struct {
 	name        string
 	requestType types.RequestType
+
+	// web source url, webURL() when empty
+	webUrl string
 
 	publishOptions
 
@@ -81,6 +95,13 @@ type testCase struct {
 	plan       *Plan
 	publishers map[string]*publisherState
 	p0Identity string
+}
+
+func (test *testCase) webSourceURL() string {
+	if test.webUrl != "" {
+		return test.webUrl
+	}
+	return webURL()
 }
 
 type publishOptions struct {
@@ -201,7 +222,7 @@ func (r *Runner) build(test *testCase) *rpc.StartEgressRequest {
 
 	case types.RequestTypeWeb:
 		web := &livekit.WebEgressRequest{
-			Url:       webURL(),
+			Url:       test.webSourceURL(),
 			AudioOnly: test.audioOnly,
 			VideoOnly: test.videoOnly,
 		}
@@ -564,7 +585,7 @@ func (r *Runner) buildV2(test *testCase) *rpc.StartEgressRequest {
 	case types.RequestTypeWeb:
 		egressReq.Source = &livekit.StartEgressRequest_Web{
 			Web: &livekit.WebSource{
-				Url:       webURL(),
+				Url:       test.webSourceURL(),
 				AudioOnly: test.audioOnly,
 				VideoOnly: test.videoOnly,
 			},

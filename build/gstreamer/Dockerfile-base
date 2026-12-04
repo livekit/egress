@@ -4,6 +4,8 @@ ARG GSTREAMER_VERSION
 
 ARG LIBNICE_VERSION
 
+ARG LIBSRT_VERSION
+
 COPY install-dependencies /
 
 RUN /install-dependencies
@@ -29,3 +31,8 @@ RUN wget https://libnice.freedesktop.org/releases/libnice-$LIBNICE_VERSION.tar.g
 tar xfz libnice-$LIBNICE_VERSION.tar.gz && \
 rm libnice-$LIBNICE_VERSION.tar.gz && \
 mv libnice-$LIBNICE_VERSION libnice
+
+RUN wget https://github.com/Haivision/srt/archive/refs/tags/v$LIBSRT_VERSION.tar.gz -O srt-$LIBSRT_VERSION.tar.gz && \
+tar xfz srt-$LIBSRT_VERSION.tar.gz && \
+rm srt-$LIBSRT_VERSION.tar.gz && \
+mv srt-$LIBSRT_VERSION srt
