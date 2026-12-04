@@ -30,6 +30,7 @@ import (
 	rtmpmsg "github.com/livekit/go-rtmp/message"
 	"github.com/stretchr/testify/require"
 
+	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/utils"
 )
@@ -101,6 +102,34 @@ func (r *Runner) testRtmpPublishReject(t *testing.T, test *testCase) {
 		"reject server saw only one publish — reconnect loop never fired")
 	require.GreaterOrEqual(t, rejectServer.publishRejects(), int32(1),
 		"no publish was rejected — wrong failure path was exercised")
+}
+
+// testRtmpReconnectingAtStop stops an egress while its RTMP output is in the
+// reconnect loop. The stream is reported FAILED, and the segments output
+// completes.
+func (r *Runner) testRtmpReconnectingAtStop(t *testing.T, test *testCase) {
+	rejectServer := startRtmpRejectServer(t, publishRejectHoldDuration)
+
+	rejectURL := fmt.Sprintf("rtmp://%s/live/%s", rejectServer.addr(), utils.NewGuid(""))
+	test.streamUrls = []string{rejectURL}
+	rejectRedacted, _ := utils.RedactStreamKey(rejectURL)
+
+	req := r.build(test)
+	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	require.NoError(t, err)
+
+	egressID := r.startEgress(t, req)
+
+	// the loop lasts until Reset() gives up, so the stop has to land early in it
+	require.Eventually(t, func() bool {
+		return rejectServer.publishRejects() >= 3
+	}, publishRejectHoldDuration+20*time.Second, 20*time.Millisecond,
+		"output never entered the reconnect loop")
+
+	res := r.stopEgress(t, egressID)
+	require.True(t, hasFailedStream(res, rejectRedacted),
+		"stream %s was not reported FAILED", rejectRedacted)
+	r.verifySegments(t, test, p, livekit.SegmentedFileSuffix_INDEX, res, false)
 }
 
 // rtmpRejectServer is the in-process RTMP server backing testRtmpPublishReject:
