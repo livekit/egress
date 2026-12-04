@@ -184,20 +184,38 @@ func TestS3OperatorAssumeRoleKey(t *testing.T) {
 		require.Equal(t, "OTHER_ID", sc.S3.AssumeRoleExternalID)
 	})
 
-	t.Run("rejects a proxy or non-AWS endpoint", func(t *testing.T) {
-		for name, s3 := range map[string]*livekit.S3Upload{
-			"proxy":            {Proxy: &livekit.ProxyConfig{Url: "http://proxy.example.com:8080"}},
-			"non-AWS endpoint": {Endpoint: "https://sts.example.com"},
-			"no scheme":        {Endpoint: "sts.amazonaws.com"},
+	t.Run("rejects a proxy", func(t *testing.T) {
+		_, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{Proxy: &livekit.ProxyConfig{Url: "http://proxy.example.com:8080"}}))
+		require.ErrorContains(t, err, "S3 upload using AssumeRole with a proxy is disabled")
+	})
+
+	t.Run("rejects any endpoint when none is configured", func(t *testing.T) {
+		for _, endpoint := range []string{
+			"https://sts.example.com",
+			"http://s3.us-west-2.amazonaws.com",
+			"https://my-lb-123.us-west-2.elb.amazonaws.com",
+			"https://s3.us-west-2.amazonaws.com",
 		} {
-			_, err := newConfig().getStorageConfig(makeReq(s3))
-			require.ErrorContains(t, err, "S3 upload using AssumeRole with a proxy or non-AWS endpoint is disabled", name)
+			_, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{Endpoint: endpoint}))
+			require.ErrorContains(t, err, "S3 upload using AssumeRole with an endpoint other than s3_assume_role_endpoint is disabled", endpoint)
 		}
 	})
 
-	t.Run("allows an AWS endpoint", func(t *testing.T) {
-		_, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{Endpoint: "https://s3.us-west-2.amazonaws.com"}))
-		require.NoError(t, err)
+	t.Run("uses the configured endpoint", func(t *testing.T) {
+		for name, endpoint := range map[string]string{"request sets none": "", "request sets the same": "https://minio.example.com"} {
+			p := newConfig()
+			p.S3AssumeRoleEndpoint = "https://minio.example.com"
+			sc, err := p.getStorageConfig(makeReq(&livekit.S3Upload{Endpoint: endpoint}))
+			require.NoError(t, err, name)
+			require.Equal(t, "https://minio.example.com", sc.S3.Endpoint, name)
+		}
+	})
+
+	t.Run("rejects another endpoint when one is configured", func(t *testing.T) {
+		p := newConfig()
+		p.S3AssumeRoleEndpoint = "https://minio.example.com"
+		_, err := p.getStorageConfig(makeReq(&livekit.S3Upload{Endpoint: "https://other.example.com"}))
+		require.ErrorContains(t, err, "S3 upload using AssumeRole with an endpoint other than s3_assume_role_endpoint is disabled")
 	})
 
 	t.Run("leaves requests with their own key unchanged", func(t *testing.T) {
