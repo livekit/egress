@@ -15,6 +15,8 @@
 package config
 
 import (
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/livekit/protocol/egress"
@@ -91,6 +93,22 @@ func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageCon
 		if sc.S3.AssumeRoleARN != "" && sc.S3.AccessKey == "" {
 			if p.S3AssumeRoleKey == "" {
 				return nil, errors.ErrFeatureDisabled("S3 upload using AssumeRole")
+			}
+			// the operator's key only assumes the configured role, with the configured external ID, unless allowed otherwise
+			if sc.S3.AssumeRoleARN != p.S3AssumeRoleArn && !p.S3AllowRequestAssumeRoleArn {
+				logger.Infow("request assume_role_arn differs from configured default",
+					"egressID", p.Info.GetEgressId(),
+					"requestArn", sc.S3.AssumeRoleARN,
+					"configuredArn", p.S3AssumeRoleArn,
+				)
+				return nil, errors.ErrFeatureDisabled("setting assume_role_arn in the request")
+			}
+			if !p.S3AllowRequestAssumeRoleExternalID {
+				sc.S3.AssumeRoleExternalID = p.S3AssumeRoleExternalID
+			}
+			// the AssumeRole call goes out on the S3 client's endpoint and proxy, and anyone on its path could replay it
+			if s3.GetProxy().GetUrl() != "" || !awsEndpoint(s3.Endpoint) {
+				return nil, errors.ErrFeatureDisabled("S3 upload using AssumeRole with a proxy or non-AWS endpoint")
 			}
 			// If an AssummedRole is set but not any AccessKey, default to using the one from conf. This is useful for uploading to S3
 			// using an external account.
@@ -183,4 +201,17 @@ func resolveStorageConfig(outputStorage, requestStorage *livekit.StorageConfig) 
 		return outputStorage
 	}
 	return requestStorage
+}
+
+// awsEndpoint reports whether endpoint, empty for the SDK's own, is AWS's.
+func awsEndpoint(endpoint string) bool {
+	if endpoint == "" {
+		return true
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	return strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazonaws.com.cn")
 }

@@ -67,6 +67,7 @@ type BaseConfig struct {
 	S3AssumeRoleArn                    string                  `yaml:"s3_assume_role_arn"`                       // if set, this arn is used by default for S3 uploads
 	S3AssumeRoleExternalID             string                  `yaml:"s3_assume_role_external_id"`               // if set, this external ID is used by default for S3 uploads
 	S3AllowRequestAssumeRoleExternalID bool                    `yaml:"s3_allow_request_assume_role_external_id"` // DEPRECATED: allow the assume_role_external_id field on S3 upload requests
+	S3AllowRequestAssumeRoleArn        bool                    `yaml:"s3_allow_request_assume_role_arn"`         // allow S3 upload requests to set an assume_role_arn other than s3_assume_role_arn when using s3_assume_role_key
 
 	// BlockPrivateStorageAddresses refuses storage from a request that connects to
 	// internal addresses, or that has no credentials and would use this host's.
