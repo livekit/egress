@@ -195,6 +195,27 @@ func (r *Runner) testEdgeCases(t *testing.T) {
 				custom: r.testRtmpPublishReject,
 			},
 
+			// RTMP output still reconnecting when the egress is stopped,
+			// alongside an output that has to finish cleanly
+
+			{
+				name:        "RtmpReconnectingAtStop",
+				requestType: types.RequestTypeRoomComposite,
+				publishOptions: publishOptions{
+					audioCodec: types.MimeTypeOpus,
+					videoCodec: types.MimeTypeH264,
+				},
+				streamOptions: &streamOptions{
+					// streamUrls populated by testRtmpReconnectingAtStop.
+					outputType: types.OutputTypeRTMP,
+				},
+				segmentOptions: &segmentOptions{
+					prefix:   "rtmp_reconnecting_at_stop_{time}",
+					playlist: "rtmp_reconnecting_at_stop_{time}",
+				},
+				custom: r.testRtmpReconnectingAtStop,
+			},
+
 			// Web page on a public hostname served only over plain HTTP
 
 			{
