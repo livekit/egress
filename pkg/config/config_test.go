@@ -114,6 +114,125 @@ func TestS3RequestAssumeRoleExternalIDGate(t *testing.T) {
 	})
 }
 
+func TestS3OperatorAssumeRoleKey(t *testing.T) {
+	const configuredArn = "arn:aws:iam::123456789012:role/configured"
+	newConfig := func() *PipelineConfig {
+		return &PipelineConfig{BaseConfig: BaseConfig{
+			S3AssumeRoleKey:        "operator-key",
+			S3AssumeRoleSecret:     "operator-secret",
+			S3AssumeRoleArn:        configuredArn,
+			S3AssumeRoleExternalID: "EXT_ID",
+		}}
+	}
+	makeReq := func(s3 *livekit.S3Upload) *livekit.EncodedFileOutput {
+		s3.Bucket = "bucket"
+		s3.Region = "us-east-1"
+		return &livekit.EncodedFileOutput{Output: &livekit.EncodedFileOutput_S3{S3: s3}}
+	}
+
+	t.Run("uses the configured role and external ID", func(t *testing.T) {
+		for _, arn := range []string{"", configuredArn} {
+			sc, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{AssumeRoleArn: arn}))
+			require.NoError(t, err)
+			require.Equal(t, "operator-key", sc.S3.AccessKey)
+			require.Equal(t, configuredArn, sc.S3.AssumeRoleARN)
+			require.Equal(t, "EXT_ID", sc.S3.AssumeRoleExternalID)
+		}
+	})
+
+	t.Run("rejects another role without an external ID", func(t *testing.T) {
+		_, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{AssumeRoleArn: "arn:aws:iam::111122223333:role/target"}))
+		require.ErrorContains(t, err, "setting assume_role_arn in the request is disabled for this account")
+	})
+
+	t.Run("rejects a role when none is configured", func(t *testing.T) {
+		p := newConfig()
+		p.S3AssumeRoleArn = ""
+		_, err := p.getStorageConfig(makeReq(&livekit.S3Upload{AssumeRoleArn: "arn:aws:iam::111122223333:role/target"}))
+		require.ErrorContains(t, err, "setting assume_role_arn in the request is disabled for this account")
+	})
+
+	t.Run("allows a request role when request roles are allowed", func(t *testing.T) {
+		p := newConfig()
+		p.S3AllowRequestAssumeRoleArn = true
+		sc, err := p.getStorageConfig(makeReq(&livekit.S3Upload{AssumeRoleArn: "arn:aws:iam::111122223333:role/target"}))
+		require.NoError(t, err)
+		require.Equal(t, "arn:aws:iam::111122223333:role/target", sc.S3.AssumeRoleARN)
+		require.Equal(t, "EXT_ID", sc.S3.AssumeRoleExternalID)
+	})
+
+	t.Run("rejects a request role when only request external IDs are allowed", func(t *testing.T) {
+		p := newConfig()
+		p.S3AllowRequestAssumeRoleExternalID = true
+		_, err := p.getStorageConfig(makeReq(&livekit.S3Upload{
+			AssumeRoleArn:        "arn:aws:iam::111122223333:role/target",
+			AssumeRoleExternalId: "OTHER_ID",
+		}))
+		require.ErrorContains(t, err, "setting assume_role_arn in the request is disabled for this account")
+	})
+
+	t.Run("allows a request role and external ID when both are allowed", func(t *testing.T) {
+		p := newConfig()
+		p.S3AllowRequestAssumeRoleArn = true
+		p.S3AllowRequestAssumeRoleExternalID = true
+		sc, err := p.getStorageConfig(makeReq(&livekit.S3Upload{
+			AssumeRoleArn:        "arn:aws:iam::111122223333:role/target",
+			AssumeRoleExternalId: "OTHER_ID",
+		}))
+		require.NoError(t, err)
+		require.Equal(t, "arn:aws:iam::111122223333:role/target", sc.S3.AssumeRoleARN)
+		require.Equal(t, "OTHER_ID", sc.S3.AssumeRoleExternalID)
+	})
+
+	t.Run("rejects a proxy", func(t *testing.T) {
+		_, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{Proxy: &livekit.ProxyConfig{Url: "http://proxy.example.com:8080"}}))
+		require.ErrorContains(t, err, "S3 upload using AssumeRole with a proxy is disabled")
+	})
+
+	t.Run("rejects any endpoint when none is configured", func(t *testing.T) {
+		for _, endpoint := range []string{
+			"https://sts.example.com",
+			"http://s3.us-west-2.amazonaws.com",
+			"https://my-lb-123.us-west-2.elb.amazonaws.com",
+			"https://s3.us-west-2.amazonaws.com",
+		} {
+			_, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{Endpoint: endpoint}))
+			require.ErrorContains(t, err, "S3 upload using AssumeRole with an endpoint other than s3_assume_role_endpoint is disabled", endpoint)
+		}
+	})
+
+	t.Run("uses the configured endpoint", func(t *testing.T) {
+		for name, endpoint := range map[string]string{"request sets none": "", "request sets the same": "https://minio.example.com"} {
+			p := newConfig()
+			p.S3AssumeRoleEndpoint = "https://minio.example.com"
+			sc, err := p.getStorageConfig(makeReq(&livekit.S3Upload{Endpoint: endpoint}))
+			require.NoError(t, err, name)
+			require.Equal(t, "https://minio.example.com", sc.S3.Endpoint, name)
+		}
+	})
+
+	t.Run("rejects another endpoint when one is configured", func(t *testing.T) {
+		p := newConfig()
+		p.S3AssumeRoleEndpoint = "https://minio.example.com"
+		_, err := p.getStorageConfig(makeReq(&livekit.S3Upload{Endpoint: "https://other.example.com"}))
+		require.ErrorContains(t, err, "S3 upload using AssumeRole with an endpoint other than s3_assume_role_endpoint is disabled")
+	})
+
+	t.Run("leaves requests with their own key unchanged", func(t *testing.T) {
+		sc, err := newConfig().getStorageConfig(makeReq(&livekit.S3Upload{
+			AccessKey:     "ACCESS_KEY",
+			Secret:        "SECRET",
+			AssumeRoleArn: "arn:aws:iam::111122223333:role/target",
+			Endpoint:      "https://s3.example.com",
+			Proxy:         &livekit.ProxyConfig{Url: "http://proxy.example.com:8080"},
+		}))
+		require.NoError(t, err)
+		require.Equal(t, "ACCESS_KEY", sc.S3.AccessKey)
+		require.Equal(t, "arn:aws:iam::111122223333:role/target", sc.S3.AssumeRoleARN)
+		require.Equal(t, "", sc.S3.AssumeRoleExternalID)
+	})
+}
+
 func TestStorageConfigFromRequest(t *testing.T) {
 	operator := &StorageConfig{S3: &storage.S3Config{Bucket: "operator-bucket"}}
 	p := &PipelineConfig{BaseConfig: BaseConfig{StorageConfig: operator}}
@@ -161,6 +280,7 @@ func TestBlockPrivateStorageAddresses(t *testing.T) {
 			StorageConfig:                operator,
 			S3AssumeRoleKey:              "operator-key",
 			S3AssumeRoleSecret:           "operator-secret",
+			S3AssumeRoleArn:              "arn:aws:iam::123456789012:role/example",
 			BlockPrivateStorageAddresses: on,
 		}}
 		for name, req := range outputs {
