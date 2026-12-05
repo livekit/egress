@@ -310,6 +310,9 @@ func TestBlockPrivateStorageAddressesRequiresCredentials(t *testing.T) {
 		"GCP without credentials": {"gcp credentials", &livekit.EncodedFileOutput{
 			Output: &livekit.EncodedFileOutput_Gcp{Gcp: &livekit.GCPUpload{Bucket: "bucket"}},
 		}},
+		"Azure without a key": {"azure account_key", &livekit.EncodedFileOutput{
+			Output: &livekit.EncodedFileOutput_Azure{Azure: &livekit.AzureBlobUpload{AccountName: "account", ContainerName: "container"}},
+		}},
 	}
 	for name, c := range keyless {
 		field, req := c.field, c.req
