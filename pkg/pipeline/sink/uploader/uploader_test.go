@@ -1,6 +1,7 @@
 package uploader
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -587,4 +589,162 @@ func TestBackupCooldownSingleProbe(t *testing.T) {
 		}
 	}
 	require.Equal(t, sent+1, requests.Load(), "primary tries after one cooldown")
+}
+
+// An upload sent to the primary before it failed does not end the cooldown by succeeding.
+func TestEarlierUploadDoesNotEndCooldown(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/slow.ts") {
+			arrived <- struct{}{}
+			<-release
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+
+	u, err := New(s3StubConfig(server.URL), &config.StorageConfig{}, config.UploadConfig{BackupCooldown: time.Hour}, nil, nil, nil)
+	require.NoError(t, err)
+
+	type result struct {
+		backup bool
+		err    error
+	}
+	slow := make(chan result, 1)
+	go func() {
+		_, _, backup, err := u.UploadWithDestination("segment.ts", "slow.ts", "text/plain", false)
+		slow <- result{backup, err}
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("slow upload never reached the primary")
+	}
+
+	_, _, backup, err := u.UploadWithDestination("segment.ts", "fast.ts", "text/plain", false)
+	require.NoError(t, err)
+	require.True(t, backup)
+	require.True(t, u.UsingBackup())
+
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case r := <-slow:
+		require.NoError(t, r.err)
+		require.False(t, r.backup)
+	case <-time.After(10 * time.Second):
+		t.Fatal("slow upload still running after 10s")
+	}
+	require.True(t, u.UsingBackup(), "an upload sent before the failure ended the cooldown")
+}
+
+// Once the cooldown ends, a large upload goes to backup and leaves the trial to a small one.
+func TestLargeUploadDoesNotTryFailedPrimary(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+	f, err := os.Create("large.mp4")
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(maxTrialUploadSize+1))
+	require.NoError(t, f.Close())
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+
+	cooldown := 100 * time.Millisecond
+	u, err := New(s3StubConfig(server.URL), &config.StorageConfig{}, config.UploadConfig{BackupCooldown: cooldown}, nil, nil, nil)
+	require.NoError(t, err)
+
+	backup, err := uploadWithin(t, u, 10*time.Second)
+	require.NoError(t, err)
+	require.True(t, backup)
+
+	time.Sleep(cooldown)
+	sent := requests.Load()
+
+	_, _, backup, err = u.UploadWithDestination("large.mp4", "large-uploaded.mp4", "video/mp4", false)
+	require.NoError(t, err)
+	require.True(t, backup)
+	require.Equal(t, sent, requests.Load(), "a large upload tried the primary")
+
+	backup, err = uploadWithin(t, u, 10*time.Second)
+	require.NoError(t, err)
+	require.True(t, backup)
+	require.Equal(t, sent+1, requests.Load(), "the small upload did not try the primary")
+}
+
+func TestUploadTo(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+	}))
+	t.Cleanup(server.Close)
+
+	u, err := New(s3StubConfig(server.URL), &config.StorageConfig{}, config.UploadConfig{}, nil, nil, nil)
+	require.NoError(t, err)
+
+	_, _, err = u.UploadTo("segment.ts", "in-backup.ts", "text/plain", true)
+	require.NoError(t, err)
+	require.FileExists(t, "in-backup.ts")
+	require.Zero(t, requests.Load())
+	require.False(t, u.UsingBackup())
+
+	_, _, err = u.UploadTo("segment.ts", "in-primary.ts", "text/plain", false)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, requests.Load())
+
+	noBackup, err := New(s3StubConfig(server.URL), nil, config.UploadConfig{}, nil, nil, nil)
+	require.NoError(t, err)
+	_, _, err = noBackup.UploadTo("segment.ts", "in-backup.ts", "text/plain", true)
+	require.Error(t, err)
+}
+
+// slowStorage takes uploadDelay to upload and signDelay to sign, giving up on signing when its context ends.
+type slowStorage struct {
+	storage.Storage
+	uploadDelay, signDelay time.Duration
+}
+
+func (s *slowStorage) UploadFile(_ context.Context, storagePath, _ string, _ storage.PutOptions) (string, int64, error) {
+	time.Sleep(s.uploadDelay)
+	return storagePath, 1, nil
+}
+
+func (s *slowStorage) PresignedURL(ctx context.Context, storagePath string, _ time.Duration) (string, error) {
+	select {
+	case <-time.After(s.signDelay):
+		return "signed/" + storagePath, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// Signing has a deadline of its own, not what the upload left of its deadline.
+func TestPresignedURLHasOwnDeadline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	u, err := New(nil, nil, config.UploadConfig{Timeout: time.Second}, nil, nil, nil)
+	require.NoError(t, err)
+	u.primary = &store{
+		Storage: &slowStorage{uploadDelay: 800 * time.Millisecond, signDelay: 400 * time.Millisecond},
+		conf:    &config.StorageConfig{GeneratePresignedUrl: true},
+		name:    "slow",
+	}
+
+	location, _, err := u.Upload("segment.ts", "uploaded.ts", "text/plain", false)
+	require.NoError(t, err)
+	require.Equal(t, "signed/uploaded.ts", location)
 }

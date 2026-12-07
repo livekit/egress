@@ -43,6 +43,9 @@ const (
 	defaultUploadTimeout        = 30 * time.Second
 	defaultUploadMinThroughput  = 1 << 20 // 1 MiB/s
 	defaultUploadBackupCooldown = time.Minute
+
+	// Larger uploads never test a failed primary: one still failing would hold them for their whole deadline.
+	maxTrialUploadSize = 16 << 20
 )
 
 type Uploader struct {
@@ -183,16 +186,18 @@ func (u *Uploader) UploadWithDestination(
 		return "", 0, false, nil
 	}
 
+	fileSize := localFileSize(localFilepath)
 	var primaryErr error
-	if u.tryPrimary() {
+	if usePrimary, trial := u.tryPrimary(fileSize); usePrimary {
 		start := time.Now()
-		location, size, err := u.upload(localFilepath, storageFilepath, outputType, true)
+		location, size, err := u.upload(localFilepath, storageFilepath, outputType, true, fileSize)
 		elapsed := time.Since(start)
 		if err == nil {
 			if u.monitor != nil {
 				u.monitor.IncUploadCountSuccess(string(outputType), u.primary.hasCustomEndpoint, float64(elapsed.Milliseconds()))
 			}
-			if u.primaryRetryAt.Swap(0) != 0 {
+			// Only the trial upload may end the cooldown, not one sent before the primary failed.
+			if trial != 0 && u.primaryRetryAt.CompareAndSwap(trial, 0) {
 				logger.Infow("primary storage recovered, leaving backup storage", "storage", u.primary.name)
 			}
 			if deleteAfterUpload {
@@ -225,7 +230,7 @@ func (u *Uploader) UploadWithDestination(
 	}
 
 	if u.backup != nil {
-		location, size, backupErr := u.upload(localFilepath, storageFilepath, outputType, false)
+		location, size, backupErr := u.upload(localFilepath, storageFilepath, outputType, false, fileSize)
 		if backupErr == nil {
 			if u.info != nil {
 				u.info.SetBackupUsed()
@@ -249,21 +254,46 @@ func (u *Uploader) UploadWithDestination(
 	return "", 0, false, primaryErr
 }
 
-// tryPrimary reports whether an upload should go to the primary. While uploads go to
-// backup, one upload per cooldown is let through to see whether the primary has recovered.
-func (u *Uploader) tryPrimary() bool {
+// tryPrimary reports whether an upload of size bytes should go to the primary. While uploads
+// go to backup, one small upload per cooldown tries the primary; for that trial upload it also
+// returns the retry time it set, which only the trial may clear.
+func (u *Uploader) tryPrimary(size int64) (bool, int64) {
 	if u.backup == nil {
-		return true
+		return true, 0
 	}
 	retryAt := u.primaryRetryAt.Load()
 	if retryAt == 0 {
-		return true
+		return true, 0
 	}
 	now := time.Now()
-	if now.UnixNano() < retryAt {
-		return false
+	if now.UnixNano() < retryAt || size > maxTrialUploadSize {
+		return false, 0
 	}
-	return u.primaryRetryAt.CompareAndSwap(retryAt, now.Add(u.backupCooldown).UnixNano())
+	next := now.Add(u.backupCooldown).UnixNano()
+	if !u.primaryRetryAt.CompareAndSwap(retryAt, next) {
+		return false, 0
+	}
+	return true, next
+}
+
+// UploadTo uploads to primary or backup storage as asked, with no fallback, leaving the
+// choice of storage for other uploads as it is.
+func (u *Uploader) UploadTo(localFilepath, storageFilepath string, outputType types.OutputType, backup bool) (string, int64, error) {
+	if u.disabled.Load() {
+		return "", 0, nil
+	}
+	if backup && u.backup == nil {
+		return "", 0, errors.New("no backup storage")
+	}
+	return u.upload(localFilepath, storageFilepath, outputType, !backup, localFileSize(localFilepath))
+}
+
+func localFileSize(localFilepath string) int64 {
+	fi, err := os.Stat(localFilepath)
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
 }
 
 // UsingBackup reports whether uploads are currently going to backup storage.
@@ -304,7 +334,7 @@ func failureCode(conf *config.StorageConfig) psrpc.ErrorCode {
 	return psrpc.Unavailable
 }
 
-func (u *Uploader) upload(localFilepath string, storageFilepath string, outputType types.OutputType, primary bool) (location string, size int64, err error) {
+func (u *Uploader) upload(localFilepath string, storageFilepath string, outputType types.OutputType, primary bool, fileSize int64) (location string, size int64, err error) {
 	var s *store
 	if primary {
 		s = u.primary
@@ -319,10 +349,6 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 	storageFilepath = key
 
-	var fileSize int64
-	if fi, statErr := os.Stat(localFilepath); statErr == nil {
-		fileSize = fi.Size()
-	}
 	// SDK retries (GCS above all) run until the context ends, so an upload needs a deadline.
 	timeout := u.uploadTimeout(fileSize)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -341,9 +367,12 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 
 	if s.conf.GeneratePresignedUrl {
-		location, err = s.PresignedURL(ctx, storageFilepath, presignedExpiration)
+		// Its own deadline: signing can be a network call, and the upload may have used most of its own.
+		signCtx, signCancel := context.WithTimeout(context.Background(), u.timeout)
+		defer signCancel()
+		location, err = s.PresignedURL(signCtx, storageFilepath, presignedExpiration)
 		if err != nil {
-			err = deadlineError(ctx, err, timeout)
+			err = deadlineError(signCtx, err, u.timeout)
 			logger.Warnw("presigned url failed", err, "storage", s.name, "storageFilepath", storageFilepath)
 			return "", 0, uploadFailed(s.conf, s.name, err)
 		}
