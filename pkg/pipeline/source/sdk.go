@@ -78,8 +78,10 @@ type SDKSource struct {
 	timeProvider   atomic.Pointer[gstreamer.TimeProvider]
 	initResultChan atomic.Pointer[chan subscriptionResult]
 
-	events       *roomEventEmitter
-	reconnecting atomic.Bool
+	events         *roomEventEmitter
+	reconnecting   atomic.Bool
+	sourceIdentity string
+	singleTrackID  string
 
 	dataMu              deadlock.Mutex
 	publishedDataTracks map[string]error // non-nil when a required track_id can never be recorded
@@ -298,12 +300,18 @@ func (s *SDKSource) joinRoom() error {
 		if s.DataSelection != nil {
 			cb.OnDataTrackPublished = s.onDataTrackPublished
 		}
-		if s.events != nil {
+		s.sourceIdentity = s.SourceIdentity()
+		s.singleTrackID = s.SingleTrackID()
+		if s.events != nil || s.singleTrackID != "" {
 			cb.OnTrackUnpublished = s.onTrackUnpublished
-			cb.OnParticipantConnected = s.onParticipantConnected
+		}
+		if s.events != nil || s.sourceIdentity != "" || s.singleTrackID != "" {
 			cb.OnParticipantDisconnected = s.onMediaParticipantDisconnected
 			cb.OnReconnecting = s.onReconnecting
 			cb.OnReconnected = s.onReconnected
+		}
+		if s.events != nil {
+			cb.OnParticipantConnected = s.onParticipantConnected
 		}
 	case types.RequestTypeParticipant:
 		cb.OnTrackPublished = s.onTrackPublished
@@ -364,13 +372,18 @@ func (s *SDKSource) joinRoom() error {
 			s.filenameReplacements["{room_name}"] = room.Name()
 			s.mu.Unlock()
 		}
-		if s.Passthrough {
-			fileIdentifier = s.TrackID
-		} else if s.Info.RoomName != "" {
-			fileIdentifier = s.Info.RoomName
-		} else {
-			fileIdentifier = room.Name()
+		if s.sourceIdentity != "" {
+			s.mu.Lock()
+			s.filenameReplacements["{publisher_identity}"] = s.sourceIdentity
+			s.mu.Unlock()
 		}
+		roomName := s.Info.RoomName
+		if roomName == "" {
+			roomName = room.Name()
+		}
+		s.mu.Lock()
+		fileIdentifier = s.MediaFileIdentifier(roomName)
+		s.mu.Unlock()
 		w, h, err = s.awaitMediaTracks()
 	}
 	if err != nil {
@@ -467,6 +480,10 @@ func (s *SDKSource) awaitMediaTracks() (uint32, uint32, error) {
 
 	if identity != "" {
 		requiredParticipants[identity] = struct{}{}
+	}
+	// a reconnect reads the source's absence as departure, so it must have joined before init
+	if s.sourceIdentity != "" {
+		requiredParticipants[s.sourceIdentity] = struct{}{}
 	}
 	if s.VideoTrackID != "" {
 		requiredTracks[s.VideoTrackID] = struct{}{}
@@ -612,12 +629,8 @@ func (s *SDKSource) getParticipant(identity string, deadline time.Time) (*lksdk.
 
 func (s *SDKSource) awaitTrackPublication(trackID string, deadline time.Time) error {
 	for time.Now().Before(deadline) {
-		for _, p := range s.room.Load().GetRemoteParticipants() {
-			for _, pub := range p.TrackPublications() {
-				if pub.SID() == trackID {
-					return nil
-				}
-			}
+		if isPublished(s.room.Load(), trackID) {
+			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -841,11 +854,26 @@ func (s *SDKSource) onTrackUnsubscribed(_ *webrtc.TrackRemote, pub *lksdk.Remote
 	}
 
 	logger.Debugw("track unsubscribed", "trackID", trackID)
-	s.submitOp(trackID, Operation{Type: OpUnsubscribe})
+	s.submitOp(trackID, Operation{Type: OpUnsubscribe, Restarting: s.reconnecting.Load()})
 }
 
 func (s *SDKSource) onTrackUnpublished(pub *lksdk.RemoteTrackPublication, _ *lksdk.RemoteParticipant) {
-	s.events.trackUnpublished(pub.SID())
+	if s.events != nil {
+		s.events.trackUnpublished(pub.SID())
+	}
+	if pub.SID() != s.singleTrackID {
+		return
+	}
+	s.workersMu.RLock()
+	_, hasWorker := s.workers[pub.SID()]
+	s.workersMu.RUnlock()
+	if hasWorker {
+		// queued behind any unsubscribe, so the writer drains before the egress ends
+		s.submitOp(pub.SID(), Operation{Type: OpUnpublished})
+		return
+	}
+	logger.Debugw("track unpublished", "trackID", pub.SID())
+	s.finished()
 }
 
 func (s *SDKSource) onParticipantDisconnected(rp *lksdk.RemoteParticipant) {
@@ -872,7 +900,23 @@ func (s *SDKSource) onMediaParticipantDisconnected(rp *lksdk.RemoteParticipant) 
 	if s.reconnecting.Load() {
 		return
 	}
-	s.syncRoomEvents(rp.Identity(), rp.DisconnectReason())
+	if s.events != nil {
+		s.syncRoomEvents(rp.Identity(), rp.DisconnectReason())
+	}
+	room := s.room.Load()
+	if room == nil {
+		return
+	}
+	// this runs on its own goroutine, so the participant may already have rejoined or been restored by a restart
+	if rp.Identity() == s.sourceIdentity && room.GetParticipantByIdentity(s.sourceIdentity) == nil {
+		logger.Debugw("participant disconnected")
+		s.finished()
+	}
+	// a target that never sent media has no writer to end the egress, and a disconnect fires no unpublish
+	if s.singleTrackID != "" && s.initialized.IsBroken() && !isPublished(room, s.singleTrackID) {
+		logger.Debugw("track publisher disconnected", "trackID", s.singleTrackID)
+		s.finished()
+	}
 }
 
 func (s *SDKSource) onReconnecting() {
@@ -881,8 +925,20 @@ func (s *SDKSource) onReconnecting() {
 
 func (s *SDKSource) onReconnected() {
 	s.reconnecting.Store(false)
-	for _, identity := range s.events.identities() {
-		s.syncRoomEvents(identity, livekit.DisconnectReason_UNKNOWN_REASON)
+	if s.events != nil {
+		for _, identity := range s.events.identities() {
+			s.syncRoomEvents(identity, livekit.DisconnectReason_UNKNOWN_REASON)
+		}
+	}
+	room := s.room.Load()
+	if room == nil || !s.initialized.IsBroken() {
+		return
+	}
+	if s.sourceIdentity != "" && room.GetParticipantByIdentity(s.sourceIdentity) == nil {
+		s.finished()
+	}
+	if s.singleTrackID != "" && !isPublished(room, s.singleTrackID) {
+		s.finished()
 	}
 }
 
@@ -1018,4 +1074,15 @@ func shouldWarnOnRoomDisconnect(reason lksdk.DisconnectionReason, protoReason li
 	return reason != lksdk.RoomClosed &&
 		reason != lksdk.LeaveRequested &&
 		protoReason != livekit.DisconnectReason_ROOM_DELETED
+}
+
+func isPublished(room *lksdk.Room, trackID string) bool {
+	for _, rp := range room.GetRemoteParticipants() {
+		for _, pub := range rp.TrackPublications() {
+			if pub.SID() == trackID {
+				return true
+			}
+		}
+	}
+	return false
 }
