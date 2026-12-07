@@ -56,6 +56,7 @@ type Uploader struct {
 	backupCooldown time.Duration
 	// primaryRetryAt is when the primary is next tried, in unix nanoseconds; zero while it is in use.
 	primaryRetryAt  atomic.Int64
+	trialInFlight   atomic.Bool
 	disabled        atomic.Bool
 	info            *livekit.EgressInfo
 	monitor         *stats.HandlerMonitor
@@ -178,6 +179,25 @@ func (u *Uploader) UploadWithDestination(
 	outputType types.OutputType,
 	deleteAfterUpload bool,
 ) (string, int64, bool, error) {
+	return u.uploadWithFallback(localFilepath, storageFilepath, outputType, deleteAfterUpload, nil)
+}
+
+// UploadWithPrerequisite is UploadWithDestination, running before(backup) ahead of the upload
+// to each storage it tries. An error from before fails the upload to that storage.
+func (u *Uploader) UploadWithPrerequisite(
+	localFilepath, storageFilepath string,
+	outputType types.OutputType,
+	before func(backup bool) error,
+) (string, int64, bool, error) {
+	return u.uploadWithFallback(localFilepath, storageFilepath, outputType, false, before)
+}
+
+func (u *Uploader) uploadWithFallback(
+	localFilepath, storageFilepath string,
+	outputType types.OutputType,
+	deleteAfterUpload bool,
+	before func(backup bool) error,
+) (string, int64, bool, error) {
 
 	if u.disabled.Load() {
 		if deleteAfterUpload {
@@ -192,18 +212,30 @@ func (u *Uploader) UploadWithDestination(
 		return "", 0, false, err
 	}
 
+	attempt := func(primary bool) (string, int64, error) {
+		if before != nil {
+			if err := before(!primary); err != nil {
+				return "", 0, err
+			}
+		}
+		return u.upload(localFilepath, storageFilepath, outputType, primary, fileSize)
+	}
+
 	var primaryErr error
 	if usePrimary, trial := u.tryPrimary(fileSize); usePrimary {
 		start := time.Now()
-		location, size, err := u.upload(localFilepath, storageFilepath, outputType, true, fileSize)
+		location, size, err := attempt(true)
 		elapsed := time.Since(start)
 		if err == nil {
 			if u.monitor != nil {
 				u.monitor.IncUploadCountSuccess(string(outputType), u.primary.hasCustomEndpoint, float64(elapsed.Milliseconds()))
 			}
 			// Only the trial upload may end the cooldown, not one sent before the primary failed.
-			if trial != 0 && u.primaryRetryAt.CompareAndSwap(trial, 0) {
-				logger.Infow("primary storage recovered, leaving backup storage", "storage", u.primary.name)
+			if trial {
+				if u.primaryRetryAt.Swap(0) != 0 {
+					logger.Infow("primary storage recovered, leaving backup storage", "storage", u.primary.name)
+				}
+				u.trialInFlight.Store(false)
 			}
 			if deleteAfterUpload {
 				_ = os.Remove(localFilepath)
@@ -231,11 +263,14 @@ func (u *Uploader) UploadWithDestination(
 					"retryIn", u.backupCooldown,
 				)
 			}
+			if trial {
+				u.trialInFlight.Store(false)
+			}
 		}
 	}
 
 	if u.backup != nil {
-		location, size, backupErr := u.upload(localFilepath, storageFilepath, outputType, false, fileSize)
+		location, size, backupErr := attempt(false)
 		if backupErr == nil {
 			if u.info != nil {
 				u.info.SetBackupUsed()
@@ -259,26 +294,30 @@ func (u *Uploader) UploadWithDestination(
 	return "", 0, false, primaryErr
 }
 
-// tryPrimary reports whether an upload of size bytes should go to the primary. While uploads
-// go to backup, one small upload per cooldown tries the primary; for that trial upload it also
-// returns the retry time it set, which only the trial may clear.
-func (u *Uploader) tryPrimary(size int64) (bool, int64) {
-	if u.backup == nil {
-		return true, 0
+// tryPrimary reports whether an upload of size bytes should go to the primary, and whether it is
+// the trial: while uploads go to backup, one small upload at a time tries the primary once the
+// cooldown has passed. The trial must clear trialInFlight when it returns.
+func (u *Uploader) tryPrimary(size int64) (usePrimary, trial bool) {
+	if u.backup == nil || !u.usingBackup() {
+		return true, false
 	}
-	retryAt := u.primaryRetryAt.Load()
-	if retryAt == 0 {
-		return true, 0
+	if !u.cooldownOver() || size > maxTrialUploadSize || !u.trialInFlight.CompareAndSwap(false, true) {
+		return false, false
 	}
-	now := time.Now()
-	if now.UnixNano() < retryAt || size > maxTrialUploadSize {
-		return false, 0
+	// The previous trial may have returned between the checks above and taking the flag.
+	if !u.usingBackup() {
+		u.trialInFlight.Store(false)
+		return true, false
 	}
-	next := now.Add(u.backupCooldown).UnixNano()
-	if !u.primaryRetryAt.CompareAndSwap(retryAt, next) {
-		return false, 0
+	if !u.cooldownOver() {
+		u.trialInFlight.Store(false)
+		return false, false
 	}
-	return true, next
+	return true, true
+}
+
+func (u *Uploader) cooldownOver() bool {
+	return time.Now().UnixNano() >= u.primaryRetryAt.Load()
 }
 
 // UploadTo uploads to primary or backup storage as asked, with no fallback, leaving the
@@ -305,8 +344,7 @@ func localFileSize(localFilepath string) (int64, error) {
 	return fi.Size(), nil
 }
 
-// UsingBackup reports whether uploads are currently going to backup storage.
-func (u *Uploader) UsingBackup() bool {
+func (u *Uploader) usingBackup() bool {
 	return u.primaryRetryAt.Load() != 0
 }
 

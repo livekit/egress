@@ -535,7 +535,7 @@ func TestBackupCooldown(t *testing.T) {
 	}
 
 	require.True(t, upload(), "primary failure did not move to backup")
-	require.True(t, u.UsingBackup())
+	require.True(t, u.usingBackup())
 
 	healthy.Store(true)
 	sent := requests.Load()
@@ -544,7 +544,7 @@ func TestBackupCooldown(t *testing.T) {
 
 	time.Sleep(cooldown)
 	require.False(t, upload(), "primary not tried after the cooldown")
-	require.False(t, u.UsingBackup())
+	require.False(t, u.usingBackup())
 	require.False(t, upload())
 }
 
@@ -631,7 +631,7 @@ func TestEarlierUploadDoesNotEndCooldown(t *testing.T) {
 	_, _, backup, err := u.UploadWithDestination("segment.ts", "fast.ts", "text/plain", false)
 	require.NoError(t, err)
 	require.True(t, backup)
-	require.True(t, u.UsingBackup())
+	require.True(t, u.usingBackup())
 
 	releaseOnce.Do(func() { close(release) })
 	select {
@@ -641,7 +641,70 @@ func TestEarlierUploadDoesNotEndCooldown(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("slow upload still running after 10s")
 	}
-	require.True(t, u.UsingBackup(), "an upload sent before the failure ended the cooldown")
+	require.True(t, u.usingBackup(), "an upload sent before the failure ended the cooldown")
+}
+
+// A trial still running when the next cooldown ends keeps other uploads off the primary, and its success ends the cooldown.
+func TestSlowTrialEndsCooldown(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+
+	var healthy atomic.Bool
+	arrived := make(chan struct{}, 10)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !healthy.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		arrived <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	cooldown := 100 * time.Millisecond
+	u, err := New(s3StubConfig(server.URL), &config.StorageConfig{}, config.UploadConfig{BackupCooldown: cooldown}, nil, nil, nil)
+	require.NoError(t, err)
+
+	backup, err := uploadWithin(t, u, 10*time.Second)
+	require.NoError(t, err)
+	require.True(t, backup)
+
+	healthy.Store(true)
+	time.Sleep(cooldown)
+	type result struct {
+		backup bool
+		err    error
+	}
+	trial := make(chan result, 1)
+	go func() {
+		_, _, backup, err := u.UploadWithDestination("segment.ts", "trial.ts", "text/plain", false)
+		trial <- result{backup, err}
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("trial never reached the primary")
+	}
+
+	time.Sleep(cooldown)
+	backup, err = uploadWithin(t, u, 5*time.Second)
+	require.NoError(t, err)
+	require.True(t, backup, "a second trial started while the first was running")
+
+	release <- struct{}{}
+	select {
+	case r := <-trial:
+		require.NoError(t, r.err)
+		require.False(t, r.backup)
+	case <-time.After(10 * time.Second):
+		t.Fatal("trial still running after 10s")
+	}
+	require.False(t, u.usingBackup(), "the trial succeeded but uploads stayed on backup")
 }
 
 // Once the cooldown ends, a large upload goes to backup and leaves the trial to a small one.
@@ -697,7 +760,7 @@ func TestMissingLocalFileKeepsPrimary(t *testing.T) {
 
 	_, _, _, err = u.UploadWithDestination("missing.ts", "uploaded.ts", "text/plain", false)
 	require.Error(t, err)
-	require.False(t, u.UsingBackup(), "a missing local file moved uploads to backup")
+	require.False(t, u.usingBackup(), "a missing local file moved uploads to backup")
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
@@ -724,7 +787,7 @@ func TestUploadTo(t *testing.T) {
 	require.NoError(t, err)
 	require.FileExists(t, "in-backup.ts")
 	require.Zero(t, requests.Load())
-	require.False(t, u.UsingBackup())
+	require.False(t, u.usingBackup())
 
 	_, _, err = u.UploadTo("segment.ts", "in-primary.ts", "text/plain", false)
 	require.NoError(t, err)
