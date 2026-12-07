@@ -186,7 +186,12 @@ func (u *Uploader) UploadWithDestination(
 		return "", 0, false, nil
 	}
 
-	fileSize := localFileSize(localFilepath)
+	// A local file that cannot be read is not a storage failure, so it must not move uploads to backup.
+	fileSize, err := localFileSize(localFilepath)
+	if err != nil {
+		return "", 0, false, err
+	}
+
 	var primaryErr error
 	if usePrimary, trial := u.tryPrimary(fileSize); usePrimary {
 		start := time.Now()
@@ -285,15 +290,19 @@ func (u *Uploader) UploadTo(localFilepath, storageFilepath string, outputType ty
 	if backup && u.backup == nil {
 		return "", 0, errors.New("no backup storage")
 	}
-	return u.upload(localFilepath, storageFilepath, outputType, !backup, localFileSize(localFilepath))
+	fileSize, err := localFileSize(localFilepath)
+	if err != nil {
+		return "", 0, err
+	}
+	return u.upload(localFilepath, storageFilepath, outputType, !backup, fileSize)
 }
 
-func localFileSize(localFilepath string) int64 {
+func localFileSize(localFilepath string) (int64, error) {
 	fi, err := os.Stat(localFilepath)
 	if err != nil {
-		return 0
+		return 0, psrpc.NewError(psrpc.Internal, err)
 	}
-	return fi.Size()
+	return fi.Size(), nil
 }
 
 // UsingBackup reports whether uploads are currently going to backup storage.

@@ -682,6 +682,31 @@ func TestLargeUploadDoesNotTryFailedPrimary(t *testing.T) {
 	require.Equal(t, sent+1, requests.Load(), "the small upload did not try the primary")
 }
 
+// A missing local file fails the upload without counting against the primary.
+func TestMissingLocalFileKeepsPrimary(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+	}))
+	t.Cleanup(server.Close)
+
+	u, err := New(s3StubConfig(server.URL), &config.StorageConfig{}, config.UploadConfig{}, nil, nil, nil)
+	require.NoError(t, err)
+
+	_, _, _, err = u.UploadWithDestination("missing.ts", "uploaded.ts", "text/plain", false)
+	require.Error(t, err)
+	require.False(t, u.UsingBackup(), "a missing local file moved uploads to backup")
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
+	backup, err := uploadWithin(t, u, 10*time.Second)
+	require.NoError(t, err)
+	require.False(t, backup)
+	require.EqualValues(t, 1, requests.Load())
+}
+
 func TestUploadTo(t *testing.T) {
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile("segment.ts", []byte("x"), 0644))
