@@ -74,6 +74,10 @@ type BaseConfig struct {
 	// internal addresses, or that has no credentials and would use this host's.
 	BlockPrivateStorageAddresses bool `yaml:"block_private_storage_addresses"`
 
+	// BlockPrivateStreamAddresses refuses RTMP, SRT and websocket outputs that
+	// connect to internal addresses.
+	BlockPrivateStreamAddresses bool `yaml:"block_private_stream_addresses"`
+
 	// advanced
 	Insecure                      bool                                `yaml:"insecure"`                           // allow chrome to connect to an insecure websocket, bypasses chrome LNA checks
 	Debug                         DebugConfig                         `yaml:"debug"`                              // create dot file on internal error

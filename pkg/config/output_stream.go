@@ -34,11 +34,18 @@ type StreamConfig struct {
 	destinationIDs sync.Map
 
 	twitchTemplate string
+
+	blockPrivateAddresses bool
+}
+
+func (o *StreamConfig) BlocksPrivateAddresses() bool {
+	return o.blockPrivateAddresses
 }
 
 type Stream struct {
 	Name        string // gstreamer stream ID
 	ParsedUrl   string // parsed/validated url
+	DialUrl     string // url the sink connects to
 	RedactedUrl string // url with stream key removed
 	StreamID    string // stream ID used by rtmpconnection
 	StreamInfo  *livekit.StreamInfo
@@ -68,7 +75,8 @@ func (p *PipelineConfig) getStreamConfig(
 	destinations []*livekit.StreamDestination,
 ) (*StreamConfig, error) {
 	conf := &StreamConfig{
-		outputConfig: outputConfig{OutputType: outputType},
+		outputConfig:          outputConfig{OutputType: outputType},
+		blockPrivateAddresses: p.BlockPrivateStreamAddresses,
 	}
 
 	for _, rawUrl := range urls {

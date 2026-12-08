@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,6 +28,11 @@ import (
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/utils"
+)
+
+const (
+	schemeMux    = "mux"
+	schemeTwitch = "twitch"
 )
 
 // rtmp urls must be of format rtmp(s)://{host}(/{path})/{app}/{stream_key}( live=1)
@@ -47,6 +53,12 @@ func (o *StreamConfig) AddStream(id, rawUrl string, outputType types.OutputType)
 	if err != nil {
 		return nil, err
 	}
+	dial := parsed
+	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
+		if dial, err = checkStreamDestination(context.Background(), parsed, outputType); err != nil {
+			return nil, destinationError(redacted, err)
+		}
+	}
 	if _, ok := o.Streams.Load(parsed); ok {
 		return nil, errors.ErrInvalidInput("duplicate stream url")
 	}
@@ -64,6 +76,7 @@ func (o *StreamConfig) AddStream(id, rawUrl string, outputType types.OutputType)
 
 	stream := &Stream{
 		ParsedUrl:   parsed,
+		DialUrl:     dial,
 		RedactedUrl: redacted,
 		StreamID:    streamID,
 		StreamInfo: &livekit.StreamInfo{
@@ -78,6 +91,12 @@ func (o *StreamConfig) AddStream(id, rawUrl string, outputType types.OutputType)
 	o.Streams.Store(parsed, stream)
 
 	return stream, nil
+}
+
+// hasFixedHost reports whether the url names a service whose ingest host egress chooses.
+func hasFixedHost(rawUrl string) bool {
+	u, err := url.Parse(rawUrl)
+	return err == nil && (u.Scheme == schemeMux || u.Scheme == schemeTwitch)
 }
 
 func (o *StreamConfig) ValidateUrl(rawUrl string, outputType types.OutputType) (
@@ -95,9 +114,9 @@ func (o *StreamConfig) ValidateUrl(rawUrl string, outputType types.OutputType) (
 
 	switch outputType {
 	case types.OutputTypeRTMP:
-		if parsedUrl.Scheme == "mux" {
+		if parsedUrl.Scheme == schemeMux {
 			parsed = fmt.Sprintf("rtmps://global-live.mux.com:443/app/%s", parsedUrl.Host)
-		} else if parsedUrl.Scheme == "twitch" {
+		} else if parsedUrl.Scheme == schemeTwitch {
 			parsed, err = o.updateTwitchURL(parsedUrl.Host)
 			if err != nil {
 				return
@@ -137,9 +156,9 @@ func (o *StreamConfig) GetStream(rawUrl string) (*Stream, error) {
 	}
 
 	var parsed string
-	if parsedUrl.Scheme == "mux" {
+	if parsedUrl.Scheme == schemeMux {
 		parsed = fmt.Sprintf("rtmps://global-live.mux.com:443/app/%s", parsedUrl.Host)
-	} else if parsedUrl.Scheme == "twitch" {
+	} else if parsedUrl.Scheme == schemeTwitch {
 		parsed, err = o.updateTwitchURL(parsedUrl.Host)
 		if err != nil {
 			return nil, err
