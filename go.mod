@@ -30,7 +30,7 @@ require (
 	github.com/livekit/media-samples/avsync v0.0.0-20261030142945-16e8865b2517
 	github.com/livekit/media-sdk v0.1.1
 	github.com/livekit/mediatransportutil v0.0.0-20261031130836-5b63b1f53a6c
-	github.com/livekit/protocol v1.56.1-0.20261208214303-9095928e2149
+	github.com/livekit/protocol v1.56.1-0.20261208224615-3f2ebf7bb21d
 	github.com/livekit/psrpc v0.8.2
 	github.com/livekit/server-sdk-go/v2 v2.19.1-0.20261112154422-d28786dd4099
 	github.com/livekit/storage v0.0.0-20261123215119-c5ec8ae10ffe
