@@ -267,3 +267,112 @@ func TestMatchesMedia(t *testing.T) {
 	require.False(t, conf.MatchesMedia(&livekit.TrackInfo{Sid: "TR_data", Type: livekit.TrackType_DATA}, "alice", standard))
 	require.False(t, conf.MatchesMedia(nil, "alice", standard))
 }
+
+func TestMediaRequestScope(t *testing.T) {
+	alice := TrackMatch{ParticipantIdentity: "alice"}
+
+	for _, test := range []struct {
+		name           string
+		requestType    types.RequestType
+		params         SDKSourceParams
+		singleTrackID  string
+		sourceIdentity string
+	}{
+		{
+			name:          "video track",
+			params:        SDKSourceParams{VideoTrackID: "TR_v"},
+			singleTrackID: "TR_v",
+		},
+		{
+			name:   "video track with audio",
+			params: SDKSourceParams{VideoTrackID: "TR_v", AudioRoutes: []AudioRouteConfig{{Match: TrackMatch{TrackID: "TR_a"}}}},
+		},
+		{
+			name:          "audio track",
+			params:        SDKSourceParams{AudioRoutes: []AudioRouteConfig{{Match: TrackMatch{TrackID: "TR_a"}}}},
+			singleTrackID: "TR_a",
+		},
+		{
+			name:           "participant video",
+			params:         SDKSourceParams{Identity: "alice"},
+			sourceIdentity: "alice",
+		},
+		{
+			name:           "participant audio",
+			params:         SDKSourceParams{AudioRoutes: []AudioRouteConfig{{Match: alice}}},
+			sourceIdentity: "alice",
+		},
+		{
+			name:           "participant video and audio",
+			params:         SDKSourceParams{Identity: "alice", AudioRoutes: []AudioRouteConfig{{Match: alice}}},
+			sourceIdentity: "alice",
+		},
+		{
+			name:   "another participant's audio",
+			params: SDKSourceParams{Identity: "alice", AudioRoutes: []AudioRouteConfig{{Match: TrackMatch{ParticipantIdentity: "bob"}}}},
+		},
+		{
+			name:   "participant video with all audio",
+			params: SDKSourceParams{Identity: "alice", CaptureAudioAll: true},
+		},
+		{
+			name:   "participant audio narrowed by name",
+			params: SDKSourceParams{AudioRoutes: []AudioRouteConfig{{Match: TrackMatch{ParticipantIdentity: "alice", TrackName: "mic"}}}},
+		},
+		{
+			name:   "participant audio with an exclude",
+			params: SDKSourceParams{AudioRoutes: []AudioRouteConfig{{Match: alice}, {Match: TrackMatch{TrackID: "TR_a"}, Exclude: true}}},
+		},
+		{
+			name: "video selection",
+			params: SDKSourceParams{
+				VideoSelection: &TrackSelection{Selectors: []TrackSelector{{Match: alice}}},
+				AudioRoutes:    []AudioRouteConfig{{Match: alice}},
+			},
+		},
+		{
+			name:   "data selection",
+			params: SDKSourceParams{VideoTrackID: "TR_v", DataSelection: &TrackSelection{Selectors: []TrackSelector{{Match: alice}}}},
+		},
+		{
+			name:        "participant request",
+			requestType: types.RequestTypeParticipant,
+			params:      SDKSourceParams{Identity: "alice"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requestType := types.RequestType(types.RequestTypeMedia)
+			if test.requestType != "" {
+				requestType = test.requestType
+			}
+			p := &PipelineConfig{RequestType: requestType, SourceConfig: SourceConfig{SDKSourceParams: test.params}}
+			require.Equal(t, test.singleTrackID, p.SingleTrackID())
+			require.Equal(t, test.sourceIdentity, p.SourceIdentity())
+		})
+	}
+}
+
+func TestMediaFileIdentifier(t *testing.T) {
+	media := func(params SDKSourceParams) *PipelineConfig {
+		return &PipelineConfig{
+			RequestType:  types.RequestTypeMedia,
+			SourceConfig: SourceConfig{SDKSourceParams: params},
+			Info:         &livekit.EgressInfo{RoomName: "a/b"},
+		}
+	}
+	participant := media(SDKSourceParams{AudioRoutes: []AudioRouteConfig{{Match: TrackMatch{ParticipantIdentity: "alice"}}}})
+	passthrough := media(SDKSourceParams{TrackID: "TR_p"})
+	passthrough.Passthrough = true
+
+	require.Equal(t, "TR_v", media(SDKSourceParams{VideoTrackID: "TR_v"}).MediaFileIdentifier("a/b"))
+	require.Equal(t, "a_b-alice", participant.MediaFileIdentifier("a/b"))
+	require.Equal(t, "TR_p", passthrough.MediaFileIdentifier("a/b"))
+	require.Equal(t, "a_b", media(SDKSourceParams{CaptureAudioAll: true}).MediaFileIdentifier("a/b"))
+
+	identifier, replacements := participant.getFilenameInfo()
+	require.Equal(t, "a_b-alice", identifier)
+	require.Equal(t, "alice", replacements["{publisher_identity}"])
+
+	_, replacements = media(SDKSourceParams{Identity: "alice", CaptureAudioAll: true}).getFilenameInfo()
+	require.NotContains(t, replacements, "{publisher_identity}")
+}

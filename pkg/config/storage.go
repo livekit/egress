@@ -92,6 +92,26 @@ func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageCon
 			if p.S3AssumeRoleKey == "" {
 				return nil, errors.ErrFeatureDisabled("S3 upload using AssumeRole")
 			}
+			// the operator's key only assumes the configured role, with the configured external ID, unless allowed otherwise
+			if sc.S3.AssumeRoleARN != p.S3AssumeRoleArn && !p.S3AllowRequestAssumeRoleArn {
+				logger.Infow("request assume_role_arn differs from configured default",
+					"egressID", p.Info.GetEgressId(),
+					"requestArn", sc.S3.AssumeRoleARN,
+					"configuredArn", p.S3AssumeRoleArn,
+				)
+				return nil, errors.ErrFeatureDisabled("setting assume_role_arn in the request")
+			}
+			if !p.S3AllowRequestAssumeRoleExternalID {
+				sc.S3.AssumeRoleExternalID = p.S3AssumeRoleExternalID
+			}
+			// the AssumeRole call goes out on the S3 client's endpoint and proxy, so only the configured endpoint may receive it
+			if s3.GetProxy().GetUrl() != "" {
+				return nil, errors.ErrFeatureDisabled("S3 upload using AssumeRole with a proxy")
+			}
+			if sc.S3.Endpoint != "" && sc.S3.Endpoint != p.S3AssumeRoleEndpoint {
+				return nil, errors.ErrFeatureDisabled("S3 upload using AssumeRole with an endpoint other than s3_assume_role_endpoint")
+			}
+			sc.S3.Endpoint = p.S3AssumeRoleEndpoint
 			// If an AssummedRole is set but not any AccessKey, default to using the one from conf. This is useful for uploading to S3
 			// using an external account.
 			sc.S3.AccessKey = p.S3AssumeRoleKey
