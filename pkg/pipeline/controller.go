@@ -474,6 +474,11 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 		c.addStream(stream, &errs)
 	}
 
+	// a canceled request must not remove outputs, since their replacements may have failed
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	// remove stream outputs
 	for _, rawUrl := range req.RemoveOutputUrls {
 		stream, err := o.GetStream(rawUrl)

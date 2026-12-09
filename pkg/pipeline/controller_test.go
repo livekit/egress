@@ -374,3 +374,42 @@ func TestWatchEndRecording(t *testing.T) {
 		require.True(t, c.eosSent.IsBroken())
 	})
 }
+
+func TestUpdateStreamCanceledReplacementKeepsOutput(t *testing.T) {
+	conf := &config.ServiceConfig{BaseConfig: config.BaseConfig{
+		BlockPrivateStreamAddresses: true,
+		TemplateBase:                "http://localhost:7980/",
+	}}
+	p, err := config.GetValidatedPipelineConfig(conf, &rpc.StartEgressRequest{
+		EgressId: "EG_updateStreamTest",
+		Token:    "token",
+		WsUrl:    "wss://test.livekit.cloud",
+		Request: &rpc.StartEgressRequest_RoomComposite{
+			RoomComposite: &livekit.RoomCompositeEgressRequest{
+				RoomName: "room",
+				StreamOutputs: []*livekit.StreamOutput{{
+					Protocol: livekit.StreamProtocol_RTMP,
+					Urls:     []string{"rtmp://93.184.216.34/live/a"},
+				}},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, p.OutputCount.Load())
+
+	// EGRESS_COMPLETE matches no arm of SendEOS's switch, so it never touches the nil pipeline
+	p.Info.Status = livekit.EgressStatus_EGRESS_COMPLETE
+	c := &Controller{PipelineConfig: p, src: &staticSource{}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = c.UpdateStream(ctx, &livekit.UpdateStreamRequest{
+		AddOutputUrls:    []string{"rtmp://replacement.example/live/b"},
+		RemoveOutputUrls: []string{"rtmp://93.184.216.34/live/a"},
+	})
+	require.False(t, c.eosSent.IsBroken(), "egress was ended")
+	require.EqualValues(t, 1, c.OutputCount.Load())
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = c.GetStreamConfig().GetStream("rtmp://93.184.216.34/live/a")
+	require.NoError(t, err)
+}
