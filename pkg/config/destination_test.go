@@ -41,8 +41,11 @@ type fakeResolver struct {
 	looked []string
 }
 
-func (f *fakeResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+func (f *fakeResolver) LookupNetIP(ctx context.Context, _, host string) ([]netip.Addr, error) {
 	f.looked = append(f.looked, host)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{addr}, nil
 	}
@@ -107,7 +110,7 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 		useFakeDNS(t)
 		for _, c := range refusedDestinations {
 			o := &StreamConfig{blockPrivateAddresses: true}
-			_, err := o.AddStream("", c.url, c.outputType)
+			_, err := o.AddStream(context.Background(), "", c.url, c.outputType)
 			code, _ := psrpc.GetErrorCode(err)
 			require.Equal(t, psrpc.InvalidArgument, code, c.url)
 			_, ok := o.Streams.Load(c.url)
@@ -122,11 +125,44 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 			{"srt://timeout.example:9000", types.OutputTypeSRT},
 		} {
 			o := &StreamConfig{blockPrivateAddresses: true}
-			_, err := o.AddStream("", c.url, c.outputType)
+			_, err := o.AddStream(context.Background(), "", c.url, c.outputType)
 			code, _ := psrpc.GetErrorCode(err)
 			require.Equal(t, psrpc.Unavailable, code, c.url)
 			_, ok := o.Streams.Load(c.url)
 			require.False(t, ok, c.url)
+		}
+	})
+
+	t.Run("caller context", func(t *testing.T) {
+		looked := useFakeDNS(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		for _, c := range []destinationCase{
+			{"rtmp://public.example/live/key", types.OutputTypeRTMP},
+			{"srt://public.example:9000", types.OutputTypeSRT},
+		} {
+			looked.looked = nil
+			o := &StreamConfig{blockPrivateAddresses: true}
+			_, err := o.AddStream(ctx, "", c.url, c.outputType)
+			require.ErrorContains(t, err, context.Canceled.Error(), c.url)
+			require.Equal(t, []string{"public.example"}, looked.looked, c.url)
+			_, err = o.AddDestination(ctx, &livekit.StreamDestination{Id: "d1", Url: c.url}, c.outputType)
+			require.ErrorContains(t, err, context.Canceled.Error(), c.url)
+		}
+	})
+
+	t.Run("srt secrets not in errors", func(t *testing.T) {
+		useFakeDNS(t)
+		for _, url := range []string{
+			"srt://10.0.0.1:9000?streamid=stream-key-123&passphrase=hunter2hunter2",
+			"srt://internal.example:9000?streamid=stream-key-123&passphrase=hunter2hunter2",
+			"srt://public.example:9000?streamid=stream-key-123&passphrase=hunter2hunter2&mode=listener",
+		} {
+			o := &StreamConfig{blockPrivateAddresses: true}
+			_, err := o.AddStream(context.Background(), "", url, types.OutputTypeSRT)
+			require.Error(t, err, url)
+			require.NotContains(t, err.Error(), "hunter2", url)
+			require.NotContains(t, err.Error(), "stream-key-123", url)
 		}
 	})
 
@@ -153,7 +189,7 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 		} {
 			looked.looked = nil
 			o := &StreamConfig{blockPrivateAddresses: true}
-			stream, err := o.AddStream("", c.url, c.outputType)
+			stream, err := o.AddStream(context.Background(), "", c.url, c.outputType)
 			require.NoError(t, err, c.url)
 			require.Equal(t, c.dial, stream.DialUrl, c.url)
 			if c.url == "mux://key" {
@@ -183,7 +219,7 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 
 		conf, err := p.getStreamConfig(types.OutputTypeRTMP, []string{"rtmp://public.example/live/key"}, nil)
 		require.NoError(t, err)
-		_, err = conf.AddStream("", "rtmp://10.0.0.1/live/key", types.OutputTypeRTMP)
+		_, err = conf.AddStream(context.Background(), "", "rtmp://10.0.0.1/live/key", types.OutputTypeRTMP)
 		require.Error(t, err)
 	})
 
@@ -196,7 +232,7 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 			{"ws://127.0.0.1:9300/ingest", types.OutputTypeRaw},
 		} {
 			o := &StreamConfig{}
-			stream, err := o.AddStream("", c.url, c.outputType)
+			stream, err := o.AddStream(context.Background(), "", c.url, c.outputType)
 			require.NoError(t, err, c.url)
 			require.Equal(t, c.url, stream.DialUrl, c.url)
 		}

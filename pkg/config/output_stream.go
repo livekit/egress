@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -80,12 +81,12 @@ func (p *PipelineConfig) getStreamConfig(
 	}
 
 	for _, rawUrl := range urls {
-		if _, err := conf.AddStream("", rawUrl, outputType); err != nil {
+		if _, err := conf.AddStream(context.Background(), "", rawUrl, outputType); err != nil {
 			return nil, err
 		}
 	}
 	for _, d := range destinations {
-		if _, err := conf.AddDestination(d, outputType); err != nil {
+		if _, err := conf.AddDestination(context.Background(), d, outputType); err != nil {
 			return nil, err
 		}
 	}

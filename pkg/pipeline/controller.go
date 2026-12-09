@@ -458,7 +458,7 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 
 	// add stream outputs first
 	for _, rawUrl := range req.AddOutputUrls {
-		stream, err := o.AddStream("", rawUrl, o.OutputType)
+		stream, err := o.AddStream(ctx, "", rawUrl, o.OutputType)
 		if err != nil {
 			errs.AppendErr(err)
 			continue
@@ -466,7 +466,7 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 		c.addStream(stream, &errs)
 	}
 	for _, d := range req.AddDestinations {
-		stream, err := o.AddDestination(d, o.OutputType)
+		stream, err := o.AddDestination(ctx, d, o.OutputType)
 		if err != nil {
 			errs.AppendErr(err)
 			continue

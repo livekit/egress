@@ -41,21 +41,21 @@ var (
 	twitchEndpoint = regexp.MustCompile(`^rtmps?://.*\.contribute\.live-video\.net/app/(.*)( live=1)?$`)
 )
 
-func (o *StreamConfig) AddDestination(d *livekit.StreamDestination, outputType types.OutputType) (*Stream, error) {
+func (o *StreamConfig) AddDestination(ctx context.Context, d *livekit.StreamDestination, outputType types.OutputType) (*Stream, error) {
 	if d.Id == "" {
 		return nil, errors.ErrInvalidInput("stream destination id")
 	}
-	return o.AddStream(d.Id, d.Url, outputType)
+	return o.AddStream(ctx, d.Id, d.Url, outputType)
 }
 
-func (o *StreamConfig) AddStream(id, rawUrl string, outputType types.OutputType) (*Stream, error) {
+func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputType types.OutputType) (*Stream, error) {
 	parsed, redacted, streamID, err := o.ValidateUrl(rawUrl, outputType)
 	if err != nil {
 		return nil, err
 	}
 	dial := parsed
 	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
-		if dial, err = checkStreamDestination(context.Background(), parsed, outputType); err != nil {
+		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
 			return nil, destinationError(redacted, err)
 		}
 	}
@@ -138,7 +138,12 @@ func (o *StreamConfig) ValidateUrl(rawUrl string, outputType types.OutputType) (
 		}
 		return
 
-	case types.OutputTypeSRT, types.OutputTypeRaw:
+	case types.OutputTypeSRT:
+		parsed = rawUrl
+		redacted = redactSRTQuery(rawUrl, parsedUrl.RawQuery)
+		return
+
+	case types.OutputTypeRaw:
 		parsed = rawUrl
 		redacted = rawUrl
 		return
@@ -225,6 +230,27 @@ func (o *StreamConfig) updateTwitchTemplate() error {
 	}
 
 	return errors.New("no ingest found")
+}
+
+func redactSRTQuery(rawUrl, rawQuery string) string {
+	if rawQuery == "" {
+		return rawUrl
+	}
+	pairs := strings.Split(rawQuery, "&")
+	for i, pair := range pairs {
+		rawKey, value, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			key = rawKey
+		}
+		switch strings.ToLower(key) {
+		case "passphrase":
+			pairs[i] = rawKey + "=" + utils.Redact(value, "{passphrase}")
+		case "streamid":
+			pairs[i] = rawKey + "=" + utils.RedactIdentifier(value)
+		}
+	}
+	return strings.Replace(rawUrl, "?"+rawQuery, "?"+strings.Join(pairs, "&"), 1)
 }
 
 func redactStreamKey(url string) (string, string, bool) {
