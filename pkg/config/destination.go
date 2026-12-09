@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"net/url"
+	"strings"
 
 	egerrors "github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/types"
@@ -47,8 +49,13 @@ func checkStreamDestination(ctx context.Context, rawUrl string, outputType types
 
 	switch outputType {
 	case types.OutputTypeRTMP:
-		if _, err = netguard.ResolveHost(ctx, destinationResolver, host); err != nil {
+		var addr netip.Addr
+		if addr, err = netguard.ResolveHost(ctx, destinationResolver, host); err != nil {
 			return "", err
+		}
+		// rtmps keeps the name for certificate checks.
+		if u.Scheme == "rtmp" {
+			return replaceHost(rawUrl, u, addr), nil
 		}
 	default:
 		// websocket outputs are checked by the dialer when they connect
@@ -57,6 +64,27 @@ func checkStreamDestination(ctx context.Context, rawUrl string, outputType types
 		}
 	}
 	return rawUrl, nil
+}
+
+// replaceHost swaps the host in rawUrl for addr and leaves the rest of the url
+// as written, since stream keys may hold characters url.URL would re-escape.
+func replaceHost(rawUrl string, u *url.URL, addr netip.Addr) string {
+	prefix := len(u.Scheme) + len("://")
+	rest := rawUrl[prefix:]
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	userinfo := rest[:strings.LastIndex(rest[:end], "@")+1]
+
+	addr = addr.Unmap()
+	hostport := addr.String()
+	if port := u.Port(); port != "" {
+		hostport = net.JoinHostPort(hostport, port)
+	} else if addr.Is6() {
+		hostport = "[" + hostport + "]"
+	}
+	return rawUrl[:prefix] + userinfo + hostport + rest[end:]
 }
 
 func destinationError(redactedUrl string, err error) error {

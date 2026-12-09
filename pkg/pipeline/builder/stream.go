@@ -174,7 +174,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 		if err != nil {
 			return nil, errors.ErrGstPipelineError(err)
 		}
-		if err = sink.Set("location", stream.ParsedUrl); err != nil {
+		if err = sink.Set("location", stream.DialUrl); err != nil {
 			return nil, errors.ErrGstPipelineError(err)
 		}
 		if err = sink.SetProperty("async-connect", false); err != nil {

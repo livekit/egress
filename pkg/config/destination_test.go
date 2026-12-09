@@ -137,7 +137,12 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 			outputType types.OutputType
 			dial       string
 		}{
-			{"rtmp://public.example/live/key", types.OutputTypeRTMP, "rtmp://public.example/live/key"},
+			{"rtmp://public.example/live/key", types.OutputTypeRTMP, "rtmp://93.184.216.34/live/key"},
+			{"rtmp://public.example:1936/live/key?x=a%2Fb", types.OutputTypeRTMP, "rtmp://93.184.216.34:1936/live/key?x=a%2Fb"},
+			{"rtmp://public.example/live/key live=1", types.OutputTypeRTMP, "rtmp://93.184.216.34/live/key live=1"},
+			{"rtmp://user:pass@public.example/live/key", types.OutputTypeRTMP, "rtmp://user:pass@93.184.216.34/live/key"},
+			{"rtmp://public6.example/live/key", types.OutputTypeRTMP, "rtmp://[2606:2800:220:1:248:1893:25c8:1946]/live/key"},
+			{"rtmp://93.184.216.34/live/key", types.OutputTypeRTMP, "rtmp://93.184.216.34/live/key"},
 			{"rtmps://public.example:443/live/key", types.OutputTypeRTMP, "rtmps://public.example:443/live/key"},
 			{"mux://key", types.OutputTypeRTMP, "rtmps://global-live.mux.com:443/app/key"},
 			{"srt://public.example:9000", types.OutputTypeSRT, "srt://93.184.216.34:9000"},

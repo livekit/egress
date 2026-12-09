@@ -41,3 +41,21 @@ func TestSRTSinkConnectsToDialUrl(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "srt://203.0.113.5:9000?streamid=abc", uri)
 }
+
+func TestRTMPSinkConnectsToDialUrl(t *testing.T) {
+	initGStreamer(t)
+
+	p, err := gstreamer.NewPipeline("rtmp_dial_url", 0, true, &gstreamer.Callbacks{})
+	require.NoError(t, err)
+	sb := &StreamBin{Bin: p.NewBin("stream"), OutputType: types.OutputTypeRTMP}
+
+	ss, err := sb.BuildStream(&config.Stream{
+		ParsedUrl: "rtmp://ingest.example.com/live/key",
+		DialUrl:   "rtmp://203.0.113.5/live/key",
+	}, 30)
+	require.NoError(t, err)
+
+	location, err := ss.sink.GetProperty("location")
+	require.NoError(t, err)
+	require.Equal(t, "rtmp://203.0.113.5/live/key", location)
+}
