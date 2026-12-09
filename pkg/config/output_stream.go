@@ -71,6 +71,7 @@ func (p *PipelineConfig) GetWebsocketConfig() *StreamConfig {
 }
 
 func (p *PipelineConfig) getStreamConfig(
+	ctx context.Context,
 	outputType types.OutputType,
 	urls []string,
 	destinations []*livekit.StreamDestination,
@@ -81,12 +82,12 @@ func (p *PipelineConfig) getStreamConfig(
 	}
 
 	for _, rawUrl := range urls {
-		if _, err := conf.AddStream(context.Background(), "", rawUrl, outputType); err != nil {
+		if _, err := conf.AddStream(ctx, "", rawUrl, outputType); err != nil {
 			return nil, err
 		}
 	}
 	for _, d := range destinations {
-		if _, err := conf.AddDestination(context.Background(), d, outputType); err != nil {
+		if _, err := conf.AddDestination(ctx, d, outputType); err != nil {
 			return nil, err
 		}
 	}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/rpc"
 	"github.com/livekit/psrpc"
 )
 
@@ -151,6 +152,36 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 		}
 	})
 
+	t.Run("start request context", func(t *testing.T) {
+		looked := useFakeDNS(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		conf := &ServiceConfig{BaseConfig: BaseConfig{
+			BlockPrivateStreamAddresses: true,
+			TemplateBase:                "http://localhost:7980/",
+		}}
+		stream := &livekit.StreamOutput{Urls: []string{"rtmp://public.example/live/key"}}
+		for _, req := range []*rpc.StartEgressRequest{
+			{Request: &rpc.StartEgressRequest_RoomComposite{RoomComposite: &livekit.RoomCompositeEgressRequest{
+				RoomName:      "room",
+				StreamOutputs: []*livekit.StreamOutput{stream},
+			}}},
+			{Request: &rpc.StartEgressRequest_Egress{Egress: &livekit.StartEgressRequest{
+				RoomName: "room",
+				Source:   &livekit.StartEgressRequest_Media{Media: &livekit.MediaSource{Audio: &livekit.AudioConfig{CaptureAll: true}}},
+				Outputs:  []*livekit.Output{{Config: &livekit.Output_Stream{Stream: stream}}},
+			}}},
+		} {
+			looked.looked = nil
+			req.EgressId = "EG_startContext"
+			req.Token = "token"
+			req.WsUrl = "wss://test"
+			_, err := GetValidatedPipelineConfig(ctx, conf, req)
+			require.ErrorContains(t, err, context.Canceled.Error(), "%T", req.Request)
+			require.Equal(t, []string{"public.example"}, looked.looked, "%T", req.Request)
+		}
+	})
+
 	t.Run("srt secrets not in errors", func(t *testing.T) {
 		useFakeDNS(t)
 		for _, url := range []string{
@@ -210,14 +241,14 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 		useFakeDNS(t)
 		p := &PipelineConfig{BaseConfig: BaseConfig{BlockPrivateStreamAddresses: true}}
 
-		_, err := p.getStreamConfig(types.OutputTypeRTMP, []string{"rtmp://internal.example/live/key"}, nil)
+		_, err := p.getStreamConfig(context.Background(), types.OutputTypeRTMP, []string{"rtmp://internal.example/live/key"}, nil)
 		require.Error(t, err)
-		_, err = p.getStreamConfig(types.OutputTypeRTMP, nil, []*livekit.StreamDestination{
+		_, err = p.getStreamConfig(context.Background(), types.OutputTypeRTMP, nil, []*livekit.StreamDestination{
 			{Id: "d1", Url: "rtmp://10.0.0.1/live/key"},
 		})
 		require.Error(t, err)
 
-		conf, err := p.getStreamConfig(types.OutputTypeRTMP, []string{"rtmp://public.example/live/key"}, nil)
+		conf, err := p.getStreamConfig(context.Background(), types.OutputTypeRTMP, []string{"rtmp://public.example/live/key"}, nil)
 		require.NoError(t, err)
 		_, err = conf.AddStream(context.Background(), "", "rtmp://10.0.0.1/live/key", types.OutputTypeRTMP)
 		require.Error(t, err)

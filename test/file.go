@@ -17,6 +17,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"path"
@@ -874,7 +875,7 @@ func (r *Runner) testPassthroughOpusDTX(t *testing.T, test *testCase) {
 	test.audioTrackID = pub.SID()
 
 	req := r.buildRequest(test)
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 	p.GetFileConfig().OutputType = test.fileOptions.outputType
 
@@ -894,7 +895,7 @@ func (r *Runner) testPassthroughOpusDTX(t *testing.T, test *testCase) {
 // testMediaIdentityLateJoin checks an identity audio route doesn't hold the start for a participant who joins later
 func (r *Runner) testMediaIdentityLateJoin(t *testing.T, test *testCase) {
 	req := r.buildRequest(test)
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	egressID := r.startEgress(t, req)

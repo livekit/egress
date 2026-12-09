@@ -65,7 +65,7 @@ func (s *Server) StartEgress(ctx context.Context, req *rpc.StartEgressRequest) (
 
 	logger.Infow("request received", "egressID", req.EgressId)
 
-	p, err := config.GetValidatedPipelineConfig(s.conf, req)
+	p, err := config.GetValidatedPipelineConfig(ctx, s.conf, req)
 	if err != nil {
 		s.monitor.EgressAborted(req)
 		s.activeRequests.Dec()

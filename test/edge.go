@@ -646,7 +646,7 @@ func (r *Runner) testEmptyStreamBin(t *testing.T, test *testCase) {
 	time.Sleep(time.Second * 15)
 
 	// get params
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	r.checkStreamUpdate(t, egressID, map[string]livekit.StreamInfo_Status{
@@ -672,7 +672,7 @@ func (r *Runner) testDuplicateIdentitySilentExit(t *testing.T, test *testCase) {
 	req := r.build(test)
 	egressID := req.EgressId
 
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	r.startEgress(t, req)
@@ -737,7 +737,7 @@ func (r *Runner) testRoomCompositeRetryableDisconnect(t *testing.T, test *testCa
 	req := r.build(test)
 	egressID := req.EgressId
 
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	r.startEgress(t, req)

@@ -380,7 +380,7 @@ func TestUpdateStreamCanceledReplacementKeepsOutput(t *testing.T) {
 		BlockPrivateStreamAddresses: true,
 		TemplateBase:                "http://localhost:7980/",
 	}}
-	p, err := config.GetValidatedPipelineConfig(conf, &rpc.StartEgressRequest{
+	p, err := config.GetValidatedPipelineConfig(context.Background(), conf, &rpc.StartEgressRequest{
 		EgressId: "EG_updateStreamTest",
 		Token:    "token",
 		WsUrl:    "wss://test.livekit.cloud",

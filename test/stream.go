@@ -17,6 +17,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -250,7 +251,7 @@ func (r *Runner) runWebsocketTest(t *testing.T, test *testCase) {
 
 	egressID := r.startEgress(t, req)
 
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	time.Sleep(time.Second * 30)
