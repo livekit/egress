@@ -456,9 +456,12 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 
 	errs := errors.ErrArray{}
 
+	// the request deadline must not stop a lookup partway through the update
+	lookupCtx := context.WithoutCancel(ctx)
+
 	// add stream outputs first
 	for _, rawUrl := range req.AddOutputUrls {
-		stream, err := o.AddStream(ctx, "", rawUrl, o.OutputType)
+		stream, err := o.AddStream(lookupCtx, "", rawUrl, o.OutputType)
 		if err != nil {
 			errs.AppendErr(err)
 			continue
@@ -466,17 +469,12 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 		c.addStream(stream, &errs)
 	}
 	for _, d := range req.AddDestinations {
-		stream, err := o.AddDestination(ctx, d, o.OutputType)
+		stream, err := o.AddDestination(lookupCtx, d, o.OutputType)
 		if err != nil {
 			errs.AppendErr(err)
 			continue
 		}
 		c.addStream(stream, &errs)
-	}
-
-	// a canceled request must not remove outputs, since their replacements may have failed
-	if ctx.Err() != nil {
-		return ctx.Err()
 	}
 
 	// remove stream outputs
