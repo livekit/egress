@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"net/url"
 
 	"github.com/livekit/egress/pkg/errors"
@@ -37,7 +38,7 @@ func (o outputConfig) GetOutputType() types.OutputType {
 	return o.OutputType
 }
 
-func (p *PipelineConfig) updateEncodedOutputs(req egress.EncodedOutput) error {
+func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.EncodedOutput) error {
 	files := req.GetFileOutputs()
 	streams := req.GetStreamOutputs()
 	segments := req.GetSegmentOutputs()
@@ -113,7 +114,7 @@ func (p *PipelineConfig) updateEncodedOutputs(req egress.EncodedOutput) error {
 			outputType = types.OutputTypeSRT
 		}
 
-		conf, err := p.getStreamConfig(outputType, stream.Urls, stream.Destinations)
+		conf, err := p.getStreamConfig(ctx, outputType, stream.Urls, stream.Destinations)
 		if err != nil {
 			return err
 		}
@@ -219,7 +220,7 @@ func (p *PipelineConfig) updateEncodedOutputs(req egress.EncodedOutput) error {
 	return nil
 }
 
-func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
+func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressRequest) error {
 	outputs := req.GetOutputs()
 	if len(outputs) == 0 {
 		return errors.ErrInvalidInput("output")
@@ -314,7 +315,7 @@ func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
 				p.VideoDecoding = false
 			}
 
-			conf, err := p.getStreamConfig(outputType, stream.Urls, stream.Destinations)
+			conf, err := p.getStreamConfig(ctx, outputType, stream.Urls, stream.Destinations)
 			if err != nil {
 				return err
 			}
@@ -414,7 +415,7 @@ func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
 	return nil
 }
 
-func (p *PipelineConfig) updateDirectOutput(req *livekit.TrackEgressRequest) error {
+func (p *PipelineConfig) updateDirectOutput(ctx context.Context, req *livekit.TrackEgressRequest) error {
 	switch o := req.Output.(type) {
 	case *livekit.TrackEgressRequest_File:
 		conf, err := p.getDirectFileConfig(o.File)
@@ -430,7 +431,7 @@ func (p *PipelineConfig) updateDirectOutput(req *livekit.TrackEgressRequest) err
 		p.FinalizationRequired = true
 
 	case *livekit.TrackEgressRequest_WebsocketUrl:
-		conf, err := p.getStreamConfig(types.OutputTypeRaw, []string{o.WebsocketUrl}, nil)
+		conf, err := p.getStreamConfig(ctx, types.OutputTypeRaw, []string{o.WebsocketUrl}, nil)
 		if err != nil {
 			return err
 		}

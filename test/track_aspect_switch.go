@@ -17,6 +17,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math/rand"
@@ -95,7 +96,7 @@ func (r *Runner) testTrackH264AspectSwitch(t *testing.T, test *testCase) {
 	test.videoCodec = types.MimeTypeH264
 
 	req := r.buildRequest(test)
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 	p.GetFileConfig().OutputType = test.fileOptions.outputType
 

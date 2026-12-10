@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -89,7 +90,7 @@ func TestGetUrl(t *testing.T) {
 	}
 
 	for _, url := range []string{urls[0], urls[1], urls[3]} {
-		_, err := o.AddStream("", url, types.OutputTypeRTMP)
+		_, err := o.AddStream(context.Background(), "", url, types.OutputTypeRTMP)
 		require.NoError(t, err)
 	}
 
@@ -127,7 +128,7 @@ func TestTwitchEndpointWithoutIngestList(t *testing.T) {
 	require.Equal(t, "rtmp://fake.contribute.live-video.net/app/{str...key}", redacted)
 	require.Equal(t, "streamkey", streamID)
 
-	_, err = o.AddStream("", rawUrl, types.OutputTypeRTMP)
+	_, err = o.AddStream(context.Background(), "", rawUrl, types.OutputTypeRTMP)
 	require.NoError(t, err)
 
 	stream, err := o.GetStream(rawUrl)
@@ -145,7 +146,7 @@ func TestTwitchStreamAddedBeforeIngestListRecovers(t *testing.T) {
 
 	o := &StreamConfig{}
 	rawUrl := "rtmp://fake.contribute.live-video.net/app/streamkey"
-	_, err := o.AddStream("", rawUrl, types.OutputTypeRTMP)
+	_, err := o.AddStream(context.Background(), "", rawUrl, types.OutputTypeRTMP)
 	require.NoError(t, err)
 
 	// the ingest list recovers after the stream was added
@@ -166,12 +167,31 @@ func TestTwitchDuplicateStreamAfterIngestListRecovers(t *testing.T) {
 
 	o := &StreamConfig{}
 	rawUrl := "rtmp://fake.contribute.live-video.net/app/streamkey"
-	_, err := o.AddStream("", rawUrl, types.OutputTypeRTMP)
+	_, err := o.AddStream(context.Background(), "", rawUrl, types.OutputTypeRTMP)
 	require.NoError(t, err)
 
 	// the ingest list recovers after the stream was added
 	o.twitchTemplate = "rtmps://other.contribute.live-video.net/app/{stream_key}"
 
-	_, err = o.AddStream("", rawUrl, types.OutputTypeRTMP)
+	_, err = o.AddStream(context.Background(), "", rawUrl, types.OutputTypeRTMP)
 	require.Error(t, err)
+}
+
+func TestSRTUrlRedaction(t *testing.T) {
+	o := &StreamConfig{}
+	for rawUrl, expected := range map[string]string{
+		"srt://ingest.example.com:9000?streamid=stream-key-123&passphrase=hunter2hunter2&latency=200": "srt://ingest.example.com:9000?streamid={str...123}&passphrase={passphrase}&latency=200",
+		"srt://ingest.example.com:9000?pass%70hrase=hunter2hunter2&StreamID=stream-key-123":           "srt://ingest.example.com:9000?pass%70hrase={passphrase}&StreamID={str...123}",
+		"srt://ingest.example.com:9000?latency=200":                                                   "srt://ingest.example.com:9000?latency=200",
+		"srt://ingest.example.com:9000":                                                               "srt://ingest.example.com:9000",
+	} {
+		parsed, redacted, _, err := o.ValidateUrl(rawUrl, types.OutputTypeSRT)
+		require.NoError(t, err)
+		require.Equal(t, rawUrl, parsed)
+		require.Equal(t, expected, redacted)
+	}
+
+	stream, err := o.AddStream(context.Background(), "", "srt://ingest.example.com:9000?streamid=stream-key-123&passphrase=hunter2hunter2", types.OutputTypeSRT)
+	require.NoError(t, err)
+	require.Equal(t, "srt://ingest.example.com:9000?streamid={str...123}&passphrase={passphrase}", stream.StreamInfo.Url)
 }

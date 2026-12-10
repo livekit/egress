@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,11 +35,18 @@ type StreamConfig struct {
 	destinationIDs sync.Map
 
 	twitchTemplate string
+
+	blockPrivateAddresses bool
+}
+
+func (o *StreamConfig) BlocksPrivateAddresses() bool {
+	return o.blockPrivateAddresses
 }
 
 type Stream struct {
 	Name        string // gstreamer stream ID
 	ParsedUrl   string // parsed/validated url
+	DialUrl     string // url the sink connects to
 	RedactedUrl string // url with stream key removed
 	StreamID    string // stream ID used by rtmpconnection
 	StreamInfo  *livekit.StreamInfo
@@ -63,21 +71,23 @@ func (p *PipelineConfig) GetWebsocketConfig() *StreamConfig {
 }
 
 func (p *PipelineConfig) getStreamConfig(
+	ctx context.Context,
 	outputType types.OutputType,
 	urls []string,
 	destinations []*livekit.StreamDestination,
 ) (*StreamConfig, error) {
 	conf := &StreamConfig{
-		outputConfig: outputConfig{OutputType: outputType},
+		outputConfig:          outputConfig{OutputType: outputType},
+		blockPrivateAddresses: p.BlockPrivateStreamAddresses,
 	}
 
 	for _, rawUrl := range urls {
-		if _, err := conf.AddStream("", rawUrl, outputType); err != nil {
+		if _, err := conf.AddStream(ctx, "", rawUrl, outputType); err != nil {
 			return nil, err
 		}
 	}
 	for _, d := range destinations {
-		if _, err := conf.AddDestination(d, outputType); err != nil {
+		if _, err := conf.AddDestination(ctx, d, outputType); err != nil {
 			return nil, err
 		}
 	}

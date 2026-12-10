@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/logger"
+	"github.com/livekit/protocol/utils/netguard"
 	"github.com/livekit/psrpc"
 )
 
@@ -56,6 +58,19 @@ type WebsocketSink struct {
 	closed        atomic.Bool
 }
 
+// websocketDialer refuses internal addresses when blockPrivateAddresses is set,
+// and then ignores proxy settings, since a proxy would hide the destination.
+func websocketDialer(blockPrivateAddresses bool) *websocket.Dialer {
+	if !blockPrivateAddresses {
+		return websocket.DefaultDialer
+	}
+	d := &net.Dialer{Control: netguard.BlockInternal}
+	return &websocket.Dialer{
+		NetDialContext:   d.DialContext,
+		HandshakeTimeout: websocket.DefaultDialer.HandshakeTimeout,
+	}
+}
+
 func newWebsocketSink(
 	p *gstreamer.Pipeline,
 	o *config.StreamConfig,
@@ -74,7 +89,7 @@ func newWebsocketSink(
 		return false
 	})
 
-	conn, resp, err := websocket.DefaultDialer.Dial(wsUrl, header)
+	conn, resp, err := websocketDialer(o.BlocksPrivateAddresses()).Dial(wsUrl, header)
 	if err != nil {
 		// The dial error is logged; the egress reports a summary of it.
 		logger.Warnw("websocket connection failed", err)

@@ -374,3 +374,50 @@ func TestWatchEndRecording(t *testing.T) {
 		require.True(t, c.eosSent.IsBroken())
 	})
 }
+
+func TestUpdateStreamAfterDeadline(t *testing.T) {
+	const existing = "rtmp://93.184.216.34/live/a"
+	newController := func(t *testing.T) *Controller {
+		conf := &config.ServiceConfig{BaseConfig: config.BaseConfig{
+			BlockPrivateStreamAddresses: true,
+			TemplateBase:                "http://localhost:7980/",
+		}}
+		p, err := config.GetValidatedPipelineConfig(context.Background(), conf, &rpc.StartEgressRequest{
+			EgressId: "EG_updateStreamTest",
+			Token:    "token",
+			WsUrl:    "wss://test.livekit.cloud",
+			Request: &rpc.StartEgressRequest_RoomComposite{
+				RoomComposite: &livekit.RoomCompositeEgressRequest{
+					RoomName: "room",
+					StreamOutputs: []*livekit.StreamOutput{{
+						Protocol: livekit.StreamProtocol_RTMP,
+						Urls:     []string{existing},
+					}},
+				},
+			},
+		})
+		require.NoError(t, err)
+		// EGRESS_COMPLETE matches no arm of SendEOS's switch, so it never touches the nil pipeline
+		p.Info.Status = livekit.EgressStatus_EGRESS_COMPLETE
+		return &Controller{PipelineConfig: p, src: &staticSource{}}
+	}
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	t.Run("removals still apply", func(t *testing.T) {
+		c := newController(t)
+		err := c.UpdateStream(expired, &livekit.UpdateStreamRequest{RemoveOutputUrls: []string{existing}})
+		require.NoError(t, err)
+		require.EqualValues(t, 0, c.OutputCount.Load())
+		require.True(t, c.eosSent.IsBroken(), "removing the last output ends the egress")
+	})
+
+	t.Run("lookups ignore the deadline", func(t *testing.T) {
+		c := newController(t)
+		err := c.UpdateStream(expired, &livekit.UpdateStreamRequest{AddOutputUrls: []string{"rtmp://ingest.invalid/live/b"}})
+		require.ErrorContains(t, err, "invalid url")
+		require.NotContains(t, err.Error(), "timeout")
+		require.NotContains(t, err.Error(), "canceled")
+		require.EqualValues(t, 1, c.OutputCount.Load())
+	})
+}

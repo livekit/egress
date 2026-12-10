@@ -105,7 +105,7 @@ func (r *Runner) executeTest(t *testing.T, test *testCase) {
 	req := r.buildRequest(test)
 
 	// get params
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	// start

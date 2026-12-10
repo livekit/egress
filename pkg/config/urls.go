@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -29,23 +30,34 @@ import (
 	"github.com/livekit/protocol/utils"
 )
 
+const (
+	schemeMux    = "mux"
+	schemeTwitch = "twitch"
+)
+
 // rtmp urls must be of format rtmp(s)://{host}(/{path})/{app}/{stream_key}( live=1)
 var (
 	rtmpRegexp     = regexp.MustCompile(`^(rtmps?://)(.*/)(.*/)(\S*)( live=1)?$`)
 	twitchEndpoint = regexp.MustCompile(`^rtmps?://.*\.contribute\.live-video\.net/app/(.*)( live=1)?$`)
 )
 
-func (o *StreamConfig) AddDestination(d *livekit.StreamDestination, outputType types.OutputType) (*Stream, error) {
+func (o *StreamConfig) AddDestination(ctx context.Context, d *livekit.StreamDestination, outputType types.OutputType) (*Stream, error) {
 	if d.Id == "" {
 		return nil, errors.ErrInvalidInput("stream destination id")
 	}
-	return o.AddStream(d.Id, d.Url, outputType)
+	return o.AddStream(ctx, d.Id, d.Url, outputType)
 }
 
-func (o *StreamConfig) AddStream(id, rawUrl string, outputType types.OutputType) (*Stream, error) {
+func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputType types.OutputType) (*Stream, error) {
 	parsed, redacted, streamID, err := o.ValidateUrl(rawUrl, outputType)
 	if err != nil {
 		return nil, err
+	}
+	dial := parsed
+	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
+		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
+			return nil, destinationError(redacted, err)
+		}
 	}
 	if _, ok := o.Streams.Load(parsed); ok {
 		return nil, errors.ErrInvalidInput("duplicate stream url")
@@ -64,6 +76,7 @@ func (o *StreamConfig) AddStream(id, rawUrl string, outputType types.OutputType)
 
 	stream := &Stream{
 		ParsedUrl:   parsed,
+		DialUrl:     dial,
 		RedactedUrl: redacted,
 		StreamID:    streamID,
 		StreamInfo: &livekit.StreamInfo{
@@ -78,6 +91,12 @@ func (o *StreamConfig) AddStream(id, rawUrl string, outputType types.OutputType)
 	o.Streams.Store(parsed, stream)
 
 	return stream, nil
+}
+
+// hasFixedHost reports whether the url names a service whose ingest host egress chooses.
+func hasFixedHost(rawUrl string) bool {
+	u, err := url.Parse(rawUrl)
+	return err == nil && (u.Scheme == schemeMux || u.Scheme == schemeTwitch)
 }
 
 func (o *StreamConfig) ValidateUrl(rawUrl string, outputType types.OutputType) (
@@ -95,9 +114,9 @@ func (o *StreamConfig) ValidateUrl(rawUrl string, outputType types.OutputType) (
 
 	switch outputType {
 	case types.OutputTypeRTMP:
-		if parsedUrl.Scheme == "mux" {
+		if parsedUrl.Scheme == schemeMux {
 			parsed = fmt.Sprintf("rtmps://global-live.mux.com:443/app/%s", parsedUrl.Host)
-		} else if parsedUrl.Scheme == "twitch" {
+		} else if parsedUrl.Scheme == schemeTwitch {
 			parsed, err = o.updateTwitchURL(parsedUrl.Host)
 			if err != nil {
 				return
@@ -119,7 +138,12 @@ func (o *StreamConfig) ValidateUrl(rawUrl string, outputType types.OutputType) (
 		}
 		return
 
-	case types.OutputTypeSRT, types.OutputTypeRaw:
+	case types.OutputTypeSRT:
+		parsed = rawUrl
+		redacted = redactSRTQuery(rawUrl, parsedUrl.RawQuery)
+		return
+
+	case types.OutputTypeRaw:
 		parsed = rawUrl
 		redacted = rawUrl
 		return
@@ -137,9 +161,9 @@ func (o *StreamConfig) GetStream(rawUrl string) (*Stream, error) {
 	}
 
 	var parsed string
-	if parsedUrl.Scheme == "mux" {
+	if parsedUrl.Scheme == schemeMux {
 		parsed = fmt.Sprintf("rtmps://global-live.mux.com:443/app/%s", parsedUrl.Host)
-	} else if parsedUrl.Scheme == "twitch" {
+	} else if parsedUrl.Scheme == schemeTwitch {
 		parsed, err = o.updateTwitchURL(parsedUrl.Host)
 		if err != nil {
 			return nil, err
@@ -206,6 +230,27 @@ func (o *StreamConfig) updateTwitchTemplate() error {
 	}
 
 	return errors.New("no ingest found")
+}
+
+func redactSRTQuery(rawUrl, rawQuery string) string {
+	if rawQuery == "" {
+		return rawUrl
+	}
+	pairs := strings.Split(rawQuery, "&")
+	for i, pair := range pairs {
+		rawKey, value, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			key = rawKey
+		}
+		switch strings.ToLower(key) {
+		case "passphrase":
+			pairs[i] = rawKey + "=" + utils.Redact(value, "{passphrase}")
+		case "streamid":
+			pairs[i] = rawKey + "=" + utils.RedactIdentifier(value)
+		}
+	}
+	return strings.Replace(rawUrl, "?"+rawQuery, "?"+strings.Join(pairs, "&"), 1)
 }
 
 func redactStreamKey(url string) (string, string, bool) {

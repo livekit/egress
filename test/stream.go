@@ -17,6 +17,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,19 +44,23 @@ const (
 	badRtmpUrl2Redacted = "rtmp://localhost:1936/live/{st...am}"
 	badSrtUrl1          = "srt://localhost:8891?streamid=publish:wrongport&pkt_size=1316"
 	badSrtUrl2          = "srt://localhost:8891?streamid=publish:badstream&pkt_size=1316"
+	badSrtUrl1Redacted  = "srt://localhost:8891?streamid={pub...ort}&pkt_size=1316"
+	badSrtUrl2Redacted  = "srt://localhost:8891?streamid={pub...eam}&pkt_size=1316"
 )
 
 var (
-	streamKey1          = utils.NewGuid("")
-	streamKey2          = utils.NewGuid("")
-	rtmpUrl1            = fmt.Sprintf("rtmp://localhost:1935/live/%s", streamKey1)
-	rtmpUrl2            = fmt.Sprintf("rtmp://localhost:1935/live/%s", streamKey2)
-	rtmpUrl1Redacted, _ = utils.RedactStreamKey(rtmpUrl1)
-	rtmpUrl2Redacted, _ = utils.RedactStreamKey(rtmpUrl2)
-	srtPublishUrl1      = fmt.Sprintf("srt://localhost:8890?streamid=publish:%s&pkt_size=1316", streamKey1)
-	srtReadUrl1         = fmt.Sprintf("srt://localhost:8890?streamid=read:%s", streamKey1)
-	srtPublishUrl2      = fmt.Sprintf("srt://localhost:8890?streamid=publish:%s&pkt_size=1316", streamKey2)
-	srtReadUrl2         = fmt.Sprintf("srt://localhost:8890?streamid=read:%s", streamKey2)
+	streamKey1             = utils.NewGuid("")
+	streamKey2             = utils.NewGuid("")
+	rtmpUrl1               = fmt.Sprintf("rtmp://localhost:1935/live/%s", streamKey1)
+	rtmpUrl2               = fmt.Sprintf("rtmp://localhost:1935/live/%s", streamKey2)
+	rtmpUrl1Redacted, _    = utils.RedactStreamKey(rtmpUrl1)
+	rtmpUrl2Redacted, _    = utils.RedactStreamKey(rtmpUrl2)
+	srtPublishUrl1         = fmt.Sprintf("srt://localhost:8890?streamid=publish:%s&pkt_size=1316", streamKey1)
+	srtReadUrl1            = fmt.Sprintf("srt://localhost:8890?streamid=read:%s", streamKey1)
+	srtPublishUrl2         = fmt.Sprintf("srt://localhost:8890?streamid=publish:%s&pkt_size=1316", streamKey2)
+	srtReadUrl2            = fmt.Sprintf("srt://localhost:8890?streamid=read:%s", streamKey2)
+	srtPublishUrl1Redacted = fmt.Sprintf("srt://localhost:8890?streamid=%s&pkt_size=1316", utils.RedactIdentifier("publish:"+streamKey1))
+	srtPublishUrl2Redacted = fmt.Sprintf("srt://localhost:8890?streamid=%s&pkt_size=1316", utils.RedactIdentifier("publish:"+streamKey2))
 )
 
 // [[publish, redacted, verification]]
@@ -67,10 +72,10 @@ var streamUrls = map[types.OutputType][][]string{
 		{badRtmpUrl2, badRtmpUrl2Redacted, ""},
 	},
 	types.OutputTypeSRT: {
-		{srtPublishUrl1, srtPublishUrl1, srtReadUrl1},
-		{badSrtUrl1, badSrtUrl1, ""},
-		{srtPublishUrl2, srtPublishUrl2, srtReadUrl2},
-		{badSrtUrl2, badSrtUrl2, ""},
+		{srtPublishUrl1, srtPublishUrl1Redacted, srtReadUrl1},
+		{badSrtUrl1, badSrtUrl1Redacted, ""},
+		{srtPublishUrl2, srtPublishUrl2Redacted, srtReadUrl2},
+		{badSrtUrl2, badSrtUrl2Redacted, ""},
 	},
 }
 
@@ -246,7 +251,7 @@ func (r *Runner) runWebsocketTest(t *testing.T, test *testCase) {
 
 	egressID := r.startEgress(t, req)
 
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	time.Sleep(time.Second * 30)
