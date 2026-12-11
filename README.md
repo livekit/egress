@@ -139,7 +139,11 @@ storage:
     aws_log_level: (optional, default=LogOff) log level for aws sdk (LogDebugWithRequestRetries, LogDebug, ...) 
   azure:
     account_name: AZURE_STORAGE_ACCOUNT env can be used instead
-    account_key: AZURE_STORAGE_KEY env can be used instead
+    account_key: AZURE_STORAGE_KEY env can be used instead. Omit to authenticate with Microsoft Entra ID
+      through the ambient identity (workload identity, managed identity, or AZURE_* environment credentials),
+      which needs the Storage Blob Data Contributor role, plus Storage Blob Delegator for generate_presigned_url.
+      As with S3 and GCP, storage supplied in an egress request without a key uses the ambient identity
+      unless block_private_storage_addresses is enabled, which rejects it.
     container_name: container to upload files to
   gcp:
     credentials_json: GOOGLE_APPLICATION_CREDENTIALS env can be used instead

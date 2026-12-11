@@ -163,6 +163,10 @@ func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageCon
 	}
 
 	if azure := req.GetAzure(); azure != nil {
+		// Without a key, the egress would use this host's own identity.
+		if p.BlockPrivateStorageAddresses && azure.AccountKey == "" {
+			return nil, errors.ErrInvalidInput("azure account_key")
+		}
 		sc.Azure = &storage.AzureConfig{
 			AccountName:           azure.AccountName,
 			AccountKey:            azure.AccountKey,
