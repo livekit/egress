@@ -16,6 +16,7 @@ package uploader
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"strings"
@@ -34,12 +35,28 @@ import (
 	"github.com/livekit/storage"
 )
 
-const presignedExpiration = time.Hour * 24 * 7 // 7 days
+var errUploadTimeout = errors.New("upload deadline exceeded")
+
+const (
+	presignedExpiration = time.Hour * 24 * 7 // 7 days
+
+	defaultUploadTimeout        = 30 * time.Second
+	defaultUploadMinThroughput  = 1 << 20 // 1 MiB/s
+	defaultUploadBackupCooldown = time.Minute
+
+	// Larger uploads never test a failed primary: one still failing would hold them for their whole deadline.
+	maxTrialUploadSize = 16 << 20
+)
 
 type Uploader struct {
-	primary         *store
-	backup          *store
-	primaryFailed   atomic.Bool
+	primary        *store
+	backup         *store
+	timeout        time.Duration
+	minThroughput  int64
+	backupCooldown time.Duration
+	// primaryRetryAt is when the primary is next tried, in unix nanoseconds; zero while it is in use.
+	primaryRetryAt  atomic.Int64
+	trialInFlight   atomic.Bool
 	disabled        atomic.Bool
 	info            *livekit.EgressInfo
 	monitor         *stats.HandlerMonitor
@@ -58,7 +75,13 @@ type store struct {
 	hasCustomEndpoint bool
 }
 
-func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, storageObserver config.StorageObserver, info *livekit.EgressInfo) (*Uploader, error) {
+func New(
+	primary, backup *config.StorageConfig,
+	conf config.UploadConfig,
+	monitor *stats.HandlerMonitor,
+	storageObserver config.StorageObserver,
+	info *livekit.EgressInfo,
+) (*Uploader, error) {
 	p, err := getUploader(primary)
 	if err != nil {
 		return nil, err
@@ -66,9 +89,21 @@ func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, s
 
 	u := &Uploader{
 		primary:         p,
+		timeout:         conf.Timeout,
+		minThroughput:   conf.MinThroughput,
+		backupCooldown:  conf.BackupCooldown,
 		info:            info,
 		monitor:         monitor,
 		storageObserver: storageObserver,
+	}
+	if u.timeout <= 0 {
+		u.timeout = defaultUploadTimeout
+	}
+	if u.minThroughput <= 0 {
+		u.minThroughput = defaultUploadMinThroughput
+	}
+	if u.backupCooldown <= 0 {
+		u.backupCooldown = defaultUploadBackupCooldown
 	}
 
 	if backup != nil {
@@ -144,6 +179,25 @@ func (u *Uploader) UploadWithDestination(
 	outputType types.OutputType,
 	deleteAfterUpload bool,
 ) (string, int64, bool, error) {
+	return u.uploadWithFallback(localFilepath, storageFilepath, outputType, deleteAfterUpload, nil)
+}
+
+// UploadWithPrerequisite is UploadWithDestination, running before(backup) ahead of the upload
+// to each storage it tries. An error from before fails the upload to that storage.
+func (u *Uploader) UploadWithPrerequisite(
+	localFilepath, storageFilepath string,
+	outputType types.OutputType,
+	before func(backup bool) error,
+) (string, int64, bool, error) {
+	return u.uploadWithFallback(localFilepath, storageFilepath, outputType, false, before)
+}
+
+func (u *Uploader) uploadWithFallback(
+	localFilepath, storageFilepath string,
+	outputType types.OutputType,
+	deleteAfterUpload bool,
+	before func(backup bool) error,
+) (string, int64, bool, error) {
 
 	if u.disabled.Load() {
 		if deleteAfterUpload {
@@ -152,14 +206,36 @@ func (u *Uploader) UploadWithDestination(
 		return "", 0, false, nil
 	}
 
+	// A local file that cannot be read is not a storage failure, so it must not move uploads to backup.
+	fileSize, err := localFileSize(localFilepath)
+	if err != nil {
+		return "", 0, false, err
+	}
+
+	attempt := func(primary bool) (string, int64, error) {
+		if before != nil {
+			if err := before(!primary); err != nil {
+				return "", 0, err
+			}
+		}
+		return u.upload(localFilepath, storageFilepath, outputType, primary, fileSize)
+	}
+
 	var primaryErr error
-	if !u.primaryFailed.Load() {
+	if usePrimary, trial := u.tryPrimary(fileSize); usePrimary {
 		start := time.Now()
-		location, size, err := u.upload(localFilepath, storageFilepath, outputType, true)
+		location, size, err := attempt(true)
 		elapsed := time.Since(start)
 		if err == nil {
 			if u.monitor != nil {
 				u.monitor.IncUploadCountSuccess(string(outputType), u.primary.hasCustomEndpoint, float64(elapsed.Milliseconds()))
+			}
+			// Only the trial upload may end the cooldown, not one sent before the primary failed.
+			if trial {
+				if u.primaryRetryAt.Swap(0) != 0 {
+					logger.Infow("primary storage recovered, leaving backup storage", "storage", u.primary.name)
+				}
+				u.trialInFlight.Store(false)
 			}
 			if deleteAfterUpload {
 				_ = os.Remove(localFilepath)
@@ -171,17 +247,30 @@ func (u *Uploader) UploadWithDestination(
 		}
 		primaryErr = err
 		if u.backup != nil {
-			u.primaryFailed.Store(true)
-			logger.Warnw("primary upload failed, switching to backup storage", err,
-				"storage", u.primary.name,
-				"outputType", outputType,
-				"storageFilepath", storageFilepath,
-			)
+			retryAt := time.Now().Add(u.backupCooldown)
+			if u.primaryRetryAt.Swap(retryAt.UnixNano()) == 0 {
+				logger.Warnw("primary upload failed, switching to backup storage", err,
+					"storage", u.primary.name,
+					"outputType", outputType,
+					"storageFilepath", storageFilepath,
+					"retryIn", u.backupCooldown,
+				)
+			} else {
+				logger.Infow("primary upload failed, staying on backup storage",
+					"error", err,
+					"storage", u.primary.name,
+					"storageFilepath", storageFilepath,
+					"retryIn", u.backupCooldown,
+				)
+			}
+			if trial {
+				u.trialInFlight.Store(false)
+			}
 		}
 	}
 
 	if u.backup != nil {
-		location, size, backupErr := u.upload(localFilepath, storageFilepath, outputType, false)
+		location, size, backupErr := attempt(false)
 		if backupErr == nil {
 			if u.info != nil {
 				u.info.SetBackupUsed()
@@ -205,12 +294,72 @@ func (u *Uploader) UploadWithDestination(
 	return "", 0, false, primaryErr
 }
 
-// PrimaryFailed reports whether this uploader has fallen back to backup storage.
-func (u *Uploader) PrimaryFailed() bool {
-	return u.primaryFailed.Load()
+// tryPrimary reports whether an upload of size bytes should go to the primary, and whether it is
+// the trial: while uploads go to backup, one small upload at a time tries the primary once the
+// cooldown has passed. The trial must clear trialInFlight when it returns.
+func (u *Uploader) tryPrimary(size int64) (usePrimary, trial bool) {
+	if u.backup == nil || !u.usingBackup() {
+		return true, false
+	}
+	if !u.cooldownOver() || size > maxTrialUploadSize || !u.trialInFlight.CompareAndSwap(false, true) {
+		return false, false
+	}
+	// The previous trial may have returned between the checks above and taking the flag.
+	if !u.usingBackup() {
+		u.trialInFlight.Store(false)
+		return true, false
+	}
+	if !u.cooldownOver() {
+		u.trialInFlight.Store(false)
+		return false, false
+	}
+	return true, true
+}
+
+func (u *Uploader) cooldownOver() bool {
+	return time.Now().UnixNano() >= u.primaryRetryAt.Load()
+}
+
+// UploadTo uploads to primary or backup storage as asked, with no fallback, leaving the
+// choice of storage for other uploads as it is.
+func (u *Uploader) UploadTo(localFilepath, storageFilepath string, outputType types.OutputType, backup bool) (string, int64, error) {
+	if u.disabled.Load() {
+		return "", 0, nil
+	}
+	if backup && u.backup == nil {
+		return "", 0, errors.New("no backup storage")
+	}
+	fileSize, err := localFileSize(localFilepath)
+	if err != nil {
+		return "", 0, err
+	}
+	return u.upload(localFilepath, storageFilepath, outputType, !backup, fileSize)
+}
+
+func localFileSize(localFilepath string) (int64, error) {
+	fi, err := os.Stat(localFilepath)
+	if err != nil {
+		return 0, psrpc.NewError(psrpc.Internal, err)
+	}
+	return fi.Size(), nil
+}
+
+func (u *Uploader) usingBackup() bool {
+	return u.primaryRetryAt.Load() != 0
+}
+
+// uploadTimeout allows the configured timeout plus the time to send size bytes at the minimum throughput.
+func (u *Uploader) uploadTimeout(size int64) time.Duration {
+	tp := u.minThroughput
+	return u.timeout +
+		time.Duration(size/tp)*time.Second +
+		time.Duration(size%tp)*time.Second/time.Duration(tp)
 }
 
 func uploadErrorStatus(err error) string {
+	if errors.Is(err, errUploadTimeout) {
+		return "timeout"
+	}
 	var statusErr *storage.ErrorWithStatusCode
 	if errors.As(err, &statusErr) {
 		switch {
@@ -232,7 +381,7 @@ func failureCode(conf *config.StorageConfig) psrpc.ErrorCode {
 	return psrpc.Unavailable
 }
 
-func (u *Uploader) upload(localFilepath string, storageFilepath string, outputType types.OutputType, primary bool) (location string, size int64, err error) {
+func (u *Uploader) upload(localFilepath string, storageFilepath string, outputType types.OutputType, primary bool, fileSize int64) (location string, size int64, err error) {
 	var s *store
 	if primary {
 		s = u.primary
@@ -247,8 +396,14 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 	storageFilepath = key
 
-	location, size, err = s.UploadFile(context.Background(), storageFilepath, localFilepath, storage.PutOptions{ContentType: string(outputType)})
+	// SDK retries (GCS above all) run until the context ends, so an upload needs a deadline.
+	timeout := u.uploadTimeout(fileSize)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	location, size, err = s.UploadFile(ctx, storageFilepath, localFilepath, storage.PutOptions{ContentType: string(outputType)})
 	if err != nil {
+		err = deadlineError(ctx, err, timeout)
 		// The SDK's error is logged; the egress reports a summary of it.
 		logger.Warnw("upload failed", err, "storage", s.name, "storageFilepath", storageFilepath)
 		return "", 0, uploadFailed(s.conf, s.name, err)
@@ -259,8 +414,12 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 
 	if s.conf.GeneratePresignedUrl {
-		location, err = s.PresignedURL(context.Background(), storageFilepath, presignedExpiration)
+		// Its own deadline: signing can be a network call, and the upload may have used most of its own.
+		signCtx, signCancel := context.WithTimeout(context.Background(), u.timeout)
+		defer signCancel()
+		location, err = s.PresignedURL(signCtx, storageFilepath, presignedExpiration)
 		if err != nil {
+			err = deadlineError(signCtx, err, u.timeout)
 			logger.Warnw("presigned url failed", err, "storage", s.name, "storageFilepath", storageFilepath)
 			return "", 0, uploadFailed(s.conf, s.name, err)
 		}
@@ -271,4 +430,12 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 
 	return location, size, nil
+}
+
+// deadlineError marks err as caused by the upload deadline once it has passed.
+func deadlineError(ctx context.Context, err error, timeout time.Duration) error {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w after %s: %w", errUploadTimeout, timeout, err)
 }
