@@ -16,7 +16,7 @@
 # hardcoded: keep them in sync with .gst-version and version.TemplateVersion.
 FROM livekit/egress-templates:sha-d4505b5 AS template
 
-FROM livekit/gstreamer:1.28.9-1-dev
+FROM livekit/gstreamer:1.28.9-2-dev
 
 ARG TARGETARCH
 
