@@ -16,5 +16,5 @@ package version
 
 const (
 	Version         = "1.15.0"
-	TemplateVersion = "sha-d6cb625"
+	TemplateVersion = "sha-55f3a59"
 )
