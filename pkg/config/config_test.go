@@ -249,6 +249,22 @@ func TestStorageConfigFromRequest(t *testing.T) {
 	require.False(t, operator.FromRequest)
 }
 
+func TestAzureSASToken(t *testing.T) {
+	p := &PipelineConfig{}
+	sc, err := p.getStorageConfig(&livekit.EncodedFileOutput{
+		Output: &livekit.EncodedFileOutput_Azure{Azure: &livekit.AzureBlobUpload{
+			AccountName:   "account",
+			ContainerName: "container",
+			SasToken:      "sv=2024-11-04&sp=cw&sig=c2ln",
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "account", sc.Azure.AccountName)
+	require.Equal(t, "container", sc.Azure.ContainerName)
+	require.Empty(t, sc.Azure.AccountKey)
+	require.Equal(t, "sv=2024-11-04&sp=cw&sig=c2ln", sc.Azure.SASToken)
+}
+
 func TestBlockPrivateStorageAddresses(t *testing.T) {
 	outputs := map[string]*livekit.EncodedFileOutput{
 		"S3": {Output: &livekit.EncodedFileOutput_S3{S3: &livekit.S3Upload{AccessKey: "key", Secret: "secret", Bucket: "bucket"}}},
