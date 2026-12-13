@@ -33,7 +33,7 @@ import (
 
 const (
 	gstVersionFile  = ".gst-version"
-	libniceVersion  = "0.1.21"
+	libniceVersion  = "0.1.23"
 	libsrtVersion   = "1.5.7"
 	chromiumVersion = "158.0.8127.107"
 	dockerBuild     = "docker build"
