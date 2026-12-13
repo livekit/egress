@@ -169,7 +169,7 @@ ENV PATH="/usr/local/go/bin:${PATH}"
 ENV GOTOOLCHAIN=local
 
 # install chrome
-COPY --from=livekit/chrome-installer:158.0.8127.107 /chrome-installer /chrome-installer
+COPY --from=livekit/chrome-installer:159.0.8154.58 /chrome-installer /chrome-installer
 
 RUN /chrome-installer/install-chrome "$TARGETPLATFORM"
 
