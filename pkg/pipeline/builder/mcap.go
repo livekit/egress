@@ -294,6 +294,8 @@ func (b *MCAPBin) buildVideoTrack(ts *config.TrackSource, name string) (*gstream
 	switch ts.MimeType {
 	case types.MimeTypeH264:
 		caps = "video/x-h264,stream-format=byte-stream,alignment=au"
+	case types.MimeTypeH265:
+		caps = "video/x-h265,stream-format=byte-stream,alignment=au"
 	case types.MimeTypeVP9:
 		// SVC layers arrive as separate frames, but each message must hold a whole picture
 		caps = "video/x-vp9,alignment=super-frame"

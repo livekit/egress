@@ -236,6 +236,10 @@ func NewAppWriter(
 		depacketizer = &codecs.H264Packet{}
 		w.translator = NewNullTranslator()
 
+	case types.MimeTypeH265:
+		depacketizer = &h265Packet{}
+		w.translator = NewNullTranslator()
+
 	case types.MimeTypeVP8:
 		depacketizer = &codecs.VP8Packet{}
 		w.translator = NewVP8Translator(w.logger)
@@ -1080,4 +1084,13 @@ func (p *G711Packet) IsPartitionHead(_ []byte) bool {
 
 func (p *G711Packet) IsPartitionTail(_ bool, _ []byte) bool {
 	return true
+}
+
+type h265Packet struct {
+	codecs.H265Depacketizer
+}
+
+// pion ends a partition at every FU end bit, which would split a multi-slice picture into several samples
+func (p *h265Packet) IsPartitionTail(marker bool, _ []byte) bool {
+	return marker
 }

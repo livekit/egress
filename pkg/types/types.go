@@ -49,6 +49,7 @@ const (
 	MimeTypeOpus     MimeType = "audio/opus"
 	MimeTypeRawAudio MimeType = "audio/x-raw"
 	MimeTypeH264     MimeType = "video/h264"
+	MimeTypeH265     MimeType = "video/h265"
 	MimeTypeVP8      MimeType = "video/vp8"
 	MimeTypeVP9      MimeType = "video/vp9"
 	MimeTypeAV1      MimeType = "video/av1"
@@ -200,6 +201,7 @@ var (
 		OutputTypeMCAP: {
 			MimeTypeOpus: true,
 			MimeTypeH264: true,
+			MimeTypeH265: true,
 			MimeTypeVP9:  true,
 			MimeTypeAV1:  true,
 		},
