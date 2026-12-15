@@ -57,6 +57,13 @@ func TestCostsForRequest(t *testing.T) {
 		}
 		return &rpc.StartEgressRequest{Request: &rpc.StartEgressRequest_Egress{Egress: egressReq}}
 	}
+	v2Videos := func(v *livekit.VideoConfig) *rpc.StartEgressRequest {
+		return v2Media(&livekit.MediaSource{Video: &livekit.MediaSource_Videos{Videos: v}}, 0)
+	}
+	include := func(trackID string) *livekit.VideoSelector {
+		return &livekit.VideoSelector{Match: &livekit.VideoSelector_TrackId{TrackId: trackID}}
+	}
+	exclude := &livekit.VideoSelector{Match: &livekit.VideoSelector_ParticipantIdentity{ParticipantIdentity: "bob"}, Exclude: true}
 
 	for _, tc := range []struct {
 		name   string
@@ -175,6 +182,26 @@ func TestCostsForRequest(t *testing.T) {
 				Video: &livekit.MediaSource_VideoTrackId{VideoTrackId: "TR_video"},
 			}, livekit.EncodingOptionsPreset_PASSTHROUGH),
 			cpu: 0.2, memory: 3, isWeb: false,
+		},
+		{
+			name: "v2 media videos capture all",
+			req:  v2Videos(&livekit.VideoConfig{CaptureAll: true, Selectors: []*livekit.VideoSelector{exclude}}),
+			cpu:  4, memory: 3, isWeb: false,
+		},
+		{
+			name: "v2 media videos exclude not counted",
+			req:  v2Videos(&livekit.VideoConfig{Selectors: []*livekit.VideoSelector{include("TR_a"), exclude}}),
+			cpu:  2.5, memory: 3, isWeb: false,
+		},
+		{
+			name: "v2 media videos capped",
+			req:  v2Videos(&livekit.VideoConfig{Selectors: []*livekit.VideoSelector{include("TR_a"), include("TR_b")}}),
+			cpu:  4, memory: 3, isWeb: false,
+		},
+		{
+			name: "v2 media data only",
+			req:  v2Media(&livekit.MediaSource{Data: &livekit.DataConfig{CaptureAll: true}}, 0),
+			cpu:  0.2, memory: 3, isWeb: false,
 		},
 		{
 			name: "v2 replay media audio only",

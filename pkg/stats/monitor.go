@@ -288,6 +288,10 @@ func (m *Monitor) costsForRequest(req *rpc.StartEgressRequest) requestCosts {
 			switch {
 			case request.GetPreset() == livekit.EncodingOptionsPreset_PASSTHROUGH:
 				costs.cpu = m.cpuCostConfig.TrackCpuCost
+			case media.GetVideos() != nil:
+				costs.cpu = videosCpuCost(m.cpuCostConfig, media.GetVideos())
+			case media.GetVideo() == nil && media.GetAudio() == nil && media.GetData() != nil:
+				costs.cpu = m.cpuCostConfig.TrackCpuCost
 			case media.GetVideo() == nil:
 				costs.cpu = m.cpuCostConfig.SDKAudioRoomCompositeCpuCost
 				costs.memory = m.cpuCostConfig.SDKAudioRoomCompositeMemoryCost
@@ -332,6 +336,20 @@ func (m *Monitor) costsForRequest(req *rpc.StartEgressRequest) requestCosts {
 	}
 
 	return costs
+}
+
+// videosCpuCost counts selectors rather than matched tracks, matching cloud-io's admission cost
+func videosCpuCost(c *config.CPUCostConfig, v *livekit.VideoConfig) float64 {
+	if v.CaptureAll {
+		return c.RoomCompositeCpuCost
+	}
+	n := 0
+	for _, s := range v.Selectors {
+		if !s.Exclude {
+			n++
+		}
+	}
+	return min(float64(max(n, 1))*c.TrackCompositeCpuCost, c.RoomCompositeCpuCost)
 }
 
 func (m *Monitor) canAcceptWebLocked() bool {
