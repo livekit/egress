@@ -743,6 +743,21 @@ func (r *Runner) testFile(t *testing.T) {
 				},
 			},
 			{
+				name:        "Media/MCAP/H265",
+				requestType: types.RequestTypeMedia,
+				publishOptions: publishOptions{
+					audioCodec:      types.MimeTypeOpus,
+					videoCodec:      types.MimeTypeH265,
+					captureAudioAll: true,
+					mediaVideos:     &livekit.VideoConfig{CaptureAll: true},
+				},
+				fileOptions: &fileOptions{
+					filename:     "media_mcap_h265_{time}.mcap",
+					fileType:     livekit.EncodedFileType_MCAP,
+					mcapChannels: 2,
+				},
+			},
+			{
 				name:        "Media/MCAP/DataOnly",
 				requestType: types.RequestTypeMedia,
 				publishOptions: publishOptions{

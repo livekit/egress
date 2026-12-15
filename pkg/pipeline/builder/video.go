@@ -686,6 +686,44 @@ func buildVideoAppSrcBin(parent *gstreamer.Bin, conf *config.PipelineConfig, ts 
 			}
 		}
 
+	case types.MimeTypeH265:
+		if err := ts.AppSrc.SetProperty("caps", gst.NewCapsFromString(fmt.Sprintf(
+			"application/x-rtp,media=video,payload=%d,encoding-name=H265,clock-rate=%d",
+			ts.PayloadType, ts.ClockRate,
+		))); err != nil {
+			return nil, nil, errors.ErrGstPipelineError(err)
+		}
+
+		rtpH265Depay, err := gst.NewElement("rtph265depay")
+		if err != nil {
+			return nil, nil, errors.ErrGstPipelineError(err)
+		}
+
+		caps, err := gst.NewElement("capsfilter")
+		if err != nil {
+			return nil, nil, errors.ErrGstPipelineError(err)
+		}
+		if err = caps.SetProperty("caps", gst.NewCapsFromString(
+			"video/x-h265,stream-format=byte-stream",
+		)); err != nil {
+			return nil, nil, errors.ErrGstPipelineError(err)
+		}
+
+		h265Parse, err := gst.NewElement("h265parse")
+		if err != nil {
+			return nil, nil, errors.ErrGstPipelineError(err)
+		}
+		if conf.TrackPreserving() {
+			if err = h265Parse.SetProperty("config-interval", -1); err != nil {
+				return nil, nil, errors.ErrGstPipelineError(err)
+			}
+		}
+
+		if err = appSrcBin.AddElements(rtpH265Depay, caps, h265Parse); err != nil {
+			return nil, nil, err
+		}
+		probeElement = h265Parse
+
 	case types.MimeTypeVP8:
 		if err := ts.AppSrc.SetProperty("caps", gst.NewCapsFromString(fmt.Sprintf(
 			"application/x-rtp,media=video,payload=%d,encoding-name=VP8,clock-rate=%d",
