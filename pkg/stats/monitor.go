@@ -288,6 +288,7 @@ func (m *Monitor) costsForRequest(req *rpc.StartEgressRequest) requestCosts {
 			switch {
 			case request.GetPreset() == livekit.EncodingOptionsPreset_PASSTHROUGH:
 				costs.cpu = m.cpuCostConfig.TrackCpuCost
+				costs.memory = m.cpuCostConfig.TrackMemoryCost
 			case media.GetVideo() == nil:
 				costs.cpu = m.cpuCostConfig.SDKAudioRoomCompositeCpuCost
 				costs.memory = m.cpuCostConfig.SDKAudioRoomCompositeMemoryCost
@@ -325,6 +326,7 @@ func (m *Monitor) costsForRequest(req *rpc.StartEgressRequest) requestCosts {
 		costs.cpu = m.cpuCostConfig.TrackCompositeCpuCost
 	case *rpc.StartEgressRequest_Track:
 		costs.cpu = m.cpuCostConfig.TrackCpuCost
+		costs.memory = m.cpuCostConfig.TrackMemoryCost
 	case *rpc.StartEgressRequest_Replay:
 		setV2Costs(r.Replay)
 	case *rpc.StartEgressRequest_Egress:

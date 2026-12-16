@@ -114,6 +114,7 @@ cpu_cost: # optionally override cpu cost estimation, used when accepting or deny
   web_cpu_cost: 3.0
   track_composite_cpu_cost: 2.0
   track_cpu_cost: 1.0
+  track_memory_cost: 1.0 # memory in GB, for track egress and passthrough media egress. Defaults to memory_cost
 session_limits: # optional egress duration limits - once hit, egress will end with status EGRESS_LIMIT_REACHED
   file_output_max_duration: 1h
   stream_output_max_duration: 90m

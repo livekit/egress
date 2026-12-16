@@ -37,6 +37,7 @@ func TestCostsForRequest(t *testing.T) {
 			ParticipantCpuCost:              2,
 			TrackCompositeCpuCost:           2.5,
 			TrackCpuCost:                    0.2,
+			TrackMemoryCost:                 1,
 			MemoryCost:                      3,
 		},
 		baseConfig: &config.BaseConfig{},
@@ -118,7 +119,7 @@ func TestCostsForRequest(t *testing.T) {
 			req: &rpc.StartEgressRequest{Request: &rpc.StartEgressRequest_Track{
 				Track: &livekit.TrackEgressRequest{},
 			}},
-			cpu: 0.2, memory: 3, isWeb: false,
+			cpu: 0.2, memory: 1, isWeb: false,
 		},
 		{
 			name: "v2 template audio sdk",
@@ -155,7 +156,7 @@ func TestCostsForRequest(t *testing.T) {
 		{
 			name: "v2 media audio only passthrough",
 			req:  v2Media(&livekit.MediaSource{}, livekit.EncodingOptionsPreset_PASSTHROUGH),
-			cpu:  0.2, memory: 3, isWeb: false,
+			cpu:  0.2, memory: 1, isWeb: false,
 		},
 		{
 			name: "v2 media participant video",
@@ -174,7 +175,7 @@ func TestCostsForRequest(t *testing.T) {
 			req: v2Media(&livekit.MediaSource{
 				Video: &livekit.MediaSource_VideoTrackId{VideoTrackId: "TR_video"},
 			}, livekit.EncodingOptionsPreset_PASSTHROUGH),
-			cpu: 0.2, memory: 3, isWeb: false,
+			cpu: 0.2, memory: 1, isWeb: false,
 		},
 		{
 			name: "v2 replay media audio only",
