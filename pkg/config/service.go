@@ -101,6 +101,7 @@ type CPUCostConfig struct {
 	ParticipantCpuCost              float64 `yaml:"participant_cpu_cost"`
 	TrackCompositeCpuCost           float64 `yaml:"track_composite_cpu_cost"`
 	TrackCpuCost                    float64 `yaml:"track_cpu_cost"`
+	TrackMemoryCost                 float64 `yaml:"track_memory_cost"`
 	MaxPulseClients                 int     `yaml:"max_pulse_clients"` // pulse client limit for launching chrome
 
 	// Memory source configuration (cgroup-aware memory accounting)
@@ -196,6 +197,9 @@ func (c *ServiceConfig) InitDefaults() {
 	}
 	if c.TrackCpuCost <= 0 {
 		c.TrackCpuCost = trackCpuCost
+	}
+	if c.TrackMemoryCost <= 0 {
+		c.TrackMemoryCost = c.MemoryCost
 	}
 	if c.MaxPulseClients == 0 {
 		c.MaxPulseClients = defaultMaxPulseClients
