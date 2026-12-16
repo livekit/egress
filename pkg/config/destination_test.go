@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -166,6 +167,11 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 				RoomName:      "room",
 				StreamOutputs: []*livekit.StreamOutput{stream},
 			}}},
+			{Request: &rpc.StartEgressRequest_RoomComposite{RoomComposite: &livekit.RoomCompositeEgressRequest{
+				RoomName:      "room",
+				StreamOutputs: []*livekit.StreamOutput{stream},
+				FileOutputs:   []*livekit.EncodedFileOutput{{Filepath: "out.mp4"}},
+			}}},
 			{Request: &rpc.StartEgressRequest_Egress{Egress: &livekit.StartEgressRequest{
 				RoomName: "room",
 				Source:   &livekit.StartEgressRequest_Media{Media: &livekit.MediaSource{Audio: &livekit.AudioConfig{CaptureAll: true}}},
@@ -269,4 +275,167 @@ func TestBlockPrivateStreamDestinations(t *testing.T) {
 		}
 		require.Empty(t, looked.looked)
 	})
+}
+
+func TestStreamLookupFailure(t *testing.T) {
+	conf := &ServiceConfig{BaseConfig: BaseConfig{
+		BlockPrivateStreamAddresses: true,
+		TemplateBase:                "http://localhost:7980/",
+	}}
+	roomComposite := func(stream *livekit.StreamOutput, files ...*livekit.EncodedFileOutput) *rpc.StartEgressRequest {
+		return &rpc.StartEgressRequest{Request: &rpc.StartEgressRequest_RoomComposite{RoomComposite: &livekit.RoomCompositeEgressRequest{
+			RoomName:      "room",
+			StreamOutputs: []*livekit.StreamOutput{stream},
+			FileOutputs:   files,
+		}}}
+	}
+	egress := func(stream *livekit.StreamOutput) *rpc.StartEgressRequest {
+		return &rpc.StartEgressRequest{Request: &rpc.StartEgressRequest_Egress{Egress: &livekit.StartEgressRequest{
+			RoomName: "room",
+			Source:   &livekit.StartEgressRequest_Media{Media: &livekit.MediaSource{Audio: &livekit.AudioConfig{CaptureAll: true}}},
+			Outputs:  []*livekit.Output{{Config: &livekit.Output_Stream{Stream: stream}}},
+		}}}
+	}
+	validate := func(req *rpc.StartEgressRequest) (*PipelineConfig, error) {
+		req.EgressId = "EG_lookupFailure"
+		req.Token = "token"
+		req.WsUrl = "wss://test"
+		return GetValidatedPipelineConfig(context.Background(), conf, req)
+	}
+	requireStreams := func(t *testing.T, p *PipelineConfig, connected []string, failed map[string]psrpc.ErrorCode) {
+		t.Helper()
+		o := p.GetStreamConfig()
+		require.NotNil(t, o)
+		var got []string
+		o.Streams.Range(func(url, _ any) bool {
+			got = append(got, url.(string))
+			return true
+		})
+		require.ElementsMatch(t, connected, got)
+
+		require.Len(t, p.Info.StreamResults, len(connected)+len(failed))
+		var failedHosts []string
+		for _, info := range p.Info.StreamResults {
+			u, err := url.Parse(info.Url)
+			require.NoError(t, err)
+			if _, ok := failed[u.Hostname()]; !ok {
+				require.Equal(t, livekit.StreamInfo_ACTIVE, info.Status, info.Url)
+				continue
+			}
+			failedHosts = append(failedHosts, u.Hostname())
+			require.Equal(t, livekit.StreamInfo_FAILED, info.Status, info.Url)
+			require.Contains(t, info.Error, info.Url)
+			require.NotContains(t, info.Error, "/key")
+			require.NotZero(t, info.EndedAt, info.Url)
+		}
+		require.Len(t, failedHosts, len(failed))
+		for host, code := range failed {
+			require.Equal(t, code, lookupErrorCode(o.lookupErr), host)
+		}
+	}
+
+	t.Run("unresolved host fails only its stream", func(t *testing.T) {
+		useFakeDNS(t)
+		p, err := validate(roomComposite(&livekit.StreamOutput{Urls: []string{
+			"rtmp://public.example/live/key",
+			"rtmp://unresolvable.example/live/key",
+		}}))
+		require.NoError(t, err)
+		require.Equal(t, int32(1), p.OutputCount.Load())
+		requireStreams(t, p, []string{"rtmp://public.example/live/key"},
+			map[string]psrpc.ErrorCode{"unresolvable.example": psrpc.InvalidArgument})
+	})
+
+	t.Run("unavailable lookup fails only its stream", func(t *testing.T) {
+		useFakeDNS(t)
+		p, err := validate(egress(&livekit.StreamOutput{Urls: []string{
+			"rtmp://timeout.example/live/key",
+			"rtmp://public.example/live/key",
+		}}))
+		require.NoError(t, err)
+		require.Equal(t, int32(1), p.OutputCount.Load())
+		requireStreams(t, p, []string{"rtmp://public.example/live/key"},
+			map[string]psrpc.ErrorCode{"timeout.example": psrpc.Unavailable})
+	})
+
+	t.Run("failed destination keeps its id", func(t *testing.T) {
+		useFakeDNS(t)
+		p, err := validate(roomComposite(&livekit.StreamOutput{Destinations: []*livekit.StreamDestination{
+			{Id: "good", Url: "srt://public.example:9000"},
+			{Id: "bad", Url: "srt://unresolvable.example:9000"},
+		}}))
+		require.NoError(t, err)
+		require.Equal(t, int32(1), p.OutputCount.Load())
+		var ids []string
+		for _, info := range p.Info.StreamResults {
+			ids = append(ids, info.Id+"/"+info.Status.String())
+		}
+		require.ElementsMatch(t, []string{"good/ACTIVE", "bad/FAILED"}, ids)
+	})
+
+	t.Run("file output starts without its only stream", func(t *testing.T) {
+		useFakeDNS(t)
+		p, err := validate(roomComposite(
+			&livekit.StreamOutput{Urls: []string{"rtmp://unresolvable.example/live/key"}},
+			&livekit.EncodedFileOutput{Filepath: "out.mp4"},
+		))
+		require.NoError(t, err)
+		require.Equal(t, int32(1), p.OutputCount.Load())
+		requireStreams(t, p, nil,
+			map[string]psrpc.ErrorCode{"unresolvable.example": psrpc.InvalidArgument})
+	})
+
+	t.Run("refused when no output is left", func(t *testing.T) {
+		useFakeDNS(t)
+		for _, c := range []struct {
+			req  *rpc.StartEgressRequest
+			code psrpc.ErrorCode
+		}{
+			{roomComposite(&livekit.StreamOutput{Urls: []string{"rtmp://unresolvable.example/live/key"}}), psrpc.InvalidArgument},
+			{egress(&livekit.StreamOutput{Urls: []string{"rtmp://unresolvable.example/live/key"}}), psrpc.InvalidArgument},
+			{roomComposite(&livekit.StreamOutput{Urls: []string{
+				"rtmp://unresolvable.example/live/key",
+				"rtmp://timeout.example/live/key",
+			}}), psrpc.InvalidArgument},
+			{egress(&livekit.StreamOutput{Urls: []string{"srt://timeout.example:9000"}}), psrpc.Unavailable},
+		} {
+			_, err := validate(c.req)
+			require.Equal(t, c.code, lookupErrorCode(err), "%T", c.req.Request)
+		}
+	})
+
+	t.Run("private address refuses the request", func(t *testing.T) {
+		useFakeDNS(t)
+		for _, req := range []*rpc.StartEgressRequest{
+			roomComposite(&livekit.StreamOutput{Urls: []string{
+				"rtmp://public.example/live/key",
+				"rtmp://unresolvable.example/live/key",
+				"rtmp://internal.example/live/key",
+			}}),
+			egress(&livekit.StreamOutput{Urls: []string{"rtmp://public.example/live/key", "rtmp://10.0.0.1/live/key"}}),
+			roomComposite(
+				&livekit.StreamOutput{Urls: []string{"rtmp://internal.example/live/key"}},
+				&livekit.EncodedFileOutput{Filepath: "out.mp4"},
+			),
+		} {
+			_, err := validate(req)
+			require.ErrorContains(t, err, "blocked destination address", "%T", req.Request)
+		}
+	})
+
+	t.Run("update stream still returns the lookup error", func(t *testing.T) {
+		useFakeDNS(t)
+		p, err := validate(roomComposite(&livekit.StreamOutput{Urls: []string{"rtmp://public.example/live/key"}}))
+		require.NoError(t, err)
+		o := p.GetStreamConfig()
+		_, err = o.AddStream(context.Background(), "", "rtmp://unresolvable.example/live/key", types.OutputTypeRTMP)
+		require.Equal(t, psrpc.InvalidArgument, lookupErrorCode(err))
+		_, ok := o.Streams.Load("rtmp://unresolvable.example/live/key")
+		require.False(t, ok)
+	})
+}
+
+func lookupErrorCode(err error) psrpc.ErrorCode {
+	code, _ := psrpc.GetErrorCode(err)
+	return code
 }

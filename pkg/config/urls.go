@@ -48,6 +48,8 @@ func (o *StreamConfig) AddDestination(ctx context.Context, d *livekit.StreamDest
 	return o.AddStream(ctx, d.Id, d.Url, outputType)
 }
 
+// AddStream adds a stream output. When the url's host lookup fails, it also returns
+// the stream marked failed, without adding it.
 func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputType types.OutputType) (*Stream, error) {
 	parsed, redacted, streamID, err := o.ValidateUrl(rawUrl, outputType)
 	if err != nil {
@@ -56,7 +58,11 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 	dial := parsed
 	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
 		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
-			return nil, destinationError(redacted, err)
+			destErr := destinationError(redacted, err)
+			if isLookupFailure(err) {
+				return failedStream(id, parsed, redacted, destErr), destErr
+			}
+			return nil, destErr
 		}
 	}
 	if _, ok := o.Streams.Load(parsed); ok {
@@ -91,6 +97,21 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 	o.Streams.Store(parsed, stream)
 
 	return stream, nil
+}
+
+func failedStream(id, parsed, redacted string, err error) *Stream {
+	stream := &Stream{
+		ParsedUrl:   parsed,
+		RedactedUrl: redacted,
+		StreamInfo: &livekit.StreamInfo{
+			Id:     id,
+			Url:    redacted,
+			Status: livekit.StreamInfo_FAILED,
+			Error:  err.Error(),
+		},
+	}
+	stream.UpdateEndTime(time.Now().UnixNano())
+	return stream
 }
 
 // hasFixedHost reports whether the url names a service whose ingest host egress chooses.

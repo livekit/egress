@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
@@ -37,10 +38,56 @@ type StreamConfig struct {
 	twitchTemplate string
 
 	blockPrivateAddresses bool
+
+	// streams from the start request whose host lookup failed; they are never connected
+	failed    []*livekit.StreamInfo
+	lookupErr error
 }
 
 func (o *StreamConfig) BlocksPrivateAddresses() bool {
 	return o.blockPrivateAddresses
+}
+
+// addRequestStream adds a stream from the start request. A stream whose host lookup
+// fails is kept as failed, so the request's other outputs can still start.
+func (o *StreamConfig) addRequestStream(ctx context.Context, id, rawUrl string, outputType types.OutputType) error {
+	stream, err := o.AddStream(ctx, id, rawUrl, outputType)
+	if err == nil {
+		return nil
+	}
+	if stream == nil || ctx.Err() != nil {
+		return err
+	}
+	if id != "" {
+		if _, loaded := o.destinationIDs.LoadOrStore(id, struct{}{}); loaded {
+			return errors.ErrInvalidInput("duplicate stream destination id")
+		}
+	}
+	o.failed = append(o.failed, stream.StreamInfo)
+	if o.lookupErr == nil {
+		o.lookupErr = err
+	}
+	return nil
+}
+
+// streamCount returns the number of streams that will be connected.
+func (o *StreamConfig) streamCount() int {
+	n := 0
+	o.Streams.Range(func(_, _ any) bool {
+		n++
+		return true
+	})
+	return n
+}
+
+// streamInfos returns the info of every stream, including those that failed their host lookup.
+func (o *StreamConfig) streamInfos() []*livekit.StreamInfo {
+	infos := make([]*livekit.StreamInfo, 0, len(o.failed))
+	o.Streams.Range(func(_, s any) bool {
+		infos = append(infos, s.(*Stream).StreamInfo)
+		return true
+	})
+	return append(infos, o.failed...)
 }
 
 type Stream struct {
@@ -82,12 +129,15 @@ func (p *PipelineConfig) getStreamConfig(
 	}
 
 	for _, rawUrl := range urls {
-		if _, err := conf.AddStream(ctx, "", rawUrl, outputType); err != nil {
+		if err := conf.addRequestStream(ctx, "", rawUrl, outputType); err != nil {
 			return nil, err
 		}
 	}
 	for _, d := range destinations {
-		if _, err := conf.AddDestination(ctx, d, outputType); err != nil {
+		if d.Id == "" {
+			return nil, errors.ErrInvalidInput("stream destination id")
+		}
+		if err := conf.addRequestStream(ctx, d.Id, d.Url, outputType); err != nil {
 			return nil, err
 		}
 	}

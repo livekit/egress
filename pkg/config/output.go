@@ -119,23 +119,22 @@ func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.En
 			return err
 		}
 
-		numStreams := len(stream.Urls) + len(stream.Destinations)
+		numStreams := conf.streamCount()
 		p.Outputs[types.EgressTypeStream] = []OutputConfig{conf}
 		p.OutputCount.Add(int32(numStreams))
 		if p.VideoEnabled {
 			p.VideoEncoding = true
 		}
 
-		streamInfoList := make([]*livekit.StreamInfo, 0, numStreams)
-		conf.Streams.Range(func(_, stream any) bool {
-			streamInfoList = append(streamInfoList, stream.(*Stream).StreamInfo)
-			return true
-		})
+		streamInfoList := conf.streamInfos()
 		p.Info.StreamResults = streamInfoList
 
 		if len(files)+len(segments)+len(images) == 0 {
 			// empty stream output only valid in combination with other outputs
 			if numStreams == 0 {
+				if conf.lookupErr != nil {
+					return conf.lookupErr
+				}
 				return errors.ErrInvalidInput("stream url")
 			}
 
@@ -214,6 +213,9 @@ func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.En
 	}
 
 	if p.OutputCount.Load() == 0 {
+		if conf := p.GetStreamConfig(); conf != nil && conf.lookupErr != nil {
+			return conf.lookupErr
+		}
 		return errors.ErrInvalidInput("output")
 	}
 
@@ -320,19 +322,13 @@ func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressReq
 				return err
 			}
 
-			numStreams := len(stream.Urls) + len(stream.Destinations)
 			p.Outputs[egressType] = []OutputConfig{conf}
-			p.OutputCount.Add(int32(numStreams))
+			p.OutputCount.Add(int32(conf.streamCount()))
 			if p.VideoEnabled && !p.Passthrough {
 				p.VideoEncoding = true
 			}
 
-			streamInfoList := make([]*livekit.StreamInfo, 0, numStreams)
-			conf.Streams.Range(func(_, s any) bool {
-				streamInfoList = append(streamInfoList, s.(*Stream).StreamInfo)
-				return true
-			})
-			p.Info.StreamResults = streamInfoList
+			p.Info.StreamResults = conf.streamInfos()
 
 		case *livekit.Output_Segments:
 			segmentCount++
@@ -377,6 +373,9 @@ func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressReq
 	}
 
 	if p.OutputCount.Load() == 0 {
+		if conf := p.GetStreamConfig(); conf != nil && conf.lookupErr != nil {
+			return conf.lookupErr
+		}
 		return errors.ErrInvalidInput("output")
 	}
 
