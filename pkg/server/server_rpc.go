@@ -84,7 +84,7 @@ func (s *Server) StartEgress(ctx context.Context, req *rpc.StartEgressRequest) (
 	)
 
 	errChan := s.ioClient.CreateEgress(ctx, p.Info)
-	launchErr := s.launchProcess(req, p.Info)
+	launchErr := s.launchProcess(req, p)
 	createErr := <-errChan
 
 	switch {
@@ -108,18 +108,15 @@ func (s *Server) StartEgress(ctx context.Context, req *rpc.StartEgressRequest) (
 	}
 }
 
-func (s *Server) launchProcess(req *rpc.StartEgressRequest, info *livekit.EgressInfo) error {
+func (s *Server) launchProcess(req *rpc.StartEgressRequest, validated *config.PipelineConfig) error {
 	_, span := tracer.Start(context.Background(), "Service.launchProcess")
 	defer span.End()
 
 	s.monitor.EgressStarted(req)
 
+	info := validated.Info
 	handlerID := utils.NewGuid("EGH_")
-	p := &config.PipelineConfig{
-		BaseConfig: s.conf.BaseConfig,
-		HandlerID:  handlerID,
-		TmpDir:     path.Join(config.TmpDir, req.EgressId),
-	}
+	p := config.NewHandlerConfig(s.conf.BaseConfig, handlerID, path.Join(config.TmpDir, req.EgressId), validated)
 
 	confString, err := yaml.Marshal(p)
 	if err != nil {

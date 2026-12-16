@@ -47,6 +47,9 @@ type PipelineConfig struct {
 	HandlerID string `yaml:"handler_id"`
 	TmpDir    string `yaml:"tmp_dir"`
 
+	// raw stream url -> error, for streams whose host lookup failed when the request was validated
+	StreamLookupFailures map[string]string `yaml:"stream_lookup_failures,omitempty"`
+
 	types.RequestType `yaml:"-"`
 	SourceConfig      `yaml:"-"`
 	AudioConfig       `yaml:"-"`
@@ -160,6 +163,16 @@ type VideoConfig struct {
 	Framerate        int32
 	VideoBitrate     int32
 	KeyFrameInterval float64
+}
+
+// NewHandlerConfig returns the config passed to the handler process for a validated request.
+func NewHandlerConfig(base BaseConfig, handlerID, tmpDir string, validated *PipelineConfig) *PipelineConfig {
+	return &PipelineConfig{
+		BaseConfig:           base,
+		HandlerID:            handlerID,
+		TmpDir:               tmpDir,
+		StreamLookupFailures: validated.StreamLookupFailures,
+	}
 }
 
 func NewPipelineConfig(confString string, req *rpc.StartEgressRequest) (*PipelineConfig, error) {

@@ -49,8 +49,17 @@ func (o *StreamConfig) BlocksPrivateAddresses() bool {
 }
 
 // addRequestStream adds a stream from the start request. A stream whose host lookup
-// fails is kept as failed, so the request's other outputs can still start.
-func (o *StreamConfig) addRequestStream(ctx context.Context, id, rawUrl string, outputType types.OutputType) error {
+// fails is kept as failed, so the request's other outputs can still start. A stream listed
+// in StreamLookupFailures is marked failed without being looked up again.
+func (p *PipelineConfig) addRequestStream(ctx context.Context, o *StreamConfig, id, rawUrl string, outputType types.OutputType) error {
+	if msg, ok := p.StreamLookupFailures[rawUrl]; ok {
+		parsed, redacted, _, err := o.ValidateUrl(rawUrl, outputType)
+		if err != nil {
+			return err
+		}
+		return o.addFailedStream(failedStream(id, parsed, redacted, msg))
+	}
+
 	stream, err := o.AddStream(ctx, id, rawUrl, outputType)
 	if err == nil {
 		return nil
@@ -58,15 +67,26 @@ func (o *StreamConfig) addRequestStream(ctx context.Context, id, rawUrl string, 
 	if stream == nil || ctx.Err() != nil {
 		return err
 	}
-	if id != "" {
+	if addErr := o.addFailedStream(stream); addErr != nil {
+		return addErr
+	}
+	if o.lookupErr == nil {
+		o.lookupErr = err
+	}
+	if p.StreamLookupFailures == nil {
+		p.StreamLookupFailures = make(map[string]string)
+	}
+	p.StreamLookupFailures[rawUrl] = stream.StreamInfo.Error
+	return nil
+}
+
+func (o *StreamConfig) addFailedStream(stream *Stream) error {
+	if id := stream.StreamInfo.Id; id != "" {
 		if _, loaded := o.destinationIDs.LoadOrStore(id, struct{}{}); loaded {
 			return errors.ErrInvalidInput("duplicate stream destination id")
 		}
 	}
 	o.failed = append(o.failed, stream.StreamInfo)
-	if o.lookupErr == nil {
-		o.lookupErr = err
-	}
 	return nil
 }
 
@@ -129,7 +149,7 @@ func (p *PipelineConfig) getStreamConfig(
 	}
 
 	for _, rawUrl := range urls {
-		if err := conf.addRequestStream(ctx, "", rawUrl, outputType); err != nil {
+		if err := p.addRequestStream(ctx, conf, "", rawUrl, outputType); err != nil {
 			return nil, err
 		}
 	}
@@ -137,7 +157,7 @@ func (p *PipelineConfig) getStreamConfig(
 		if d.Id == "" {
 			return nil, errors.ErrInvalidInput("stream destination id")
 		}
-		if err := conf.addRequestStream(ctx, d.Id, d.Url, outputType); err != nil {
+		if err := p.addRequestStream(ctx, conf, d.Id, d.Url, outputType); err != nil {
 			return nil, err
 		}
 	}

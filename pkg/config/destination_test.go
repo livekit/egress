@@ -23,9 +23,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/rpc"
 	"github.com/livekit/psrpc"
 )
@@ -433,6 +435,78 @@ func TestStreamLookupFailure(t *testing.T) {
 		_, ok := o.Streams.Load("rtmp://unresolvable.example/live/key")
 		require.False(t, ok)
 	})
+}
+
+// recoveringResolver times out on the first lookup of each host and answers from fakeDNS after that.
+type recoveringResolver struct {
+	fakeResolver
+	seen map[string]bool
+}
+
+func (r *recoveringResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if !r.seen[host] {
+		r.seen[host] = true
+		r.looked = append(r.looked, host)
+		return nil, &net.DNSError{Err: "i/o timeout", Name: host, IsTimeout: true}
+	}
+	return r.fakeResolver.LookupNetIP(ctx, network, host)
+}
+
+func TestStreamLookupFailureReachesHandler(t *testing.T) {
+	r := &recoveringResolver{seen: make(map[string]bool)}
+	prev := destinationResolver
+	destinationResolver = r
+	t.Cleanup(func() { destinationResolver = prev })
+
+	conf := &ServiceConfig{BaseConfig: BaseConfig{
+		BlockPrivateStreamAddresses: true,
+		TemplateBase:                "http://localhost:7980/",
+	}}
+	for _, req := range []*rpc.StartEgressRequest{
+		{Request: &rpc.StartEgressRequest_RoomComposite{RoomComposite: &livekit.RoomCompositeEgressRequest{
+			RoomName:      "room",
+			StreamOutputs: []*livekit.StreamOutput{{Urls: []string{"rtmp://public.example/live/key"}}},
+			FileOutputs:   []*livekit.EncodedFileOutput{{Filepath: "out.mp4"}},
+		}}},
+		{Request: &rpc.StartEgressRequest_Egress{Egress: &livekit.StartEgressRequest{
+			RoomName: "room",
+			Source:   &livekit.StartEgressRequest_Media{Media: &livekit.MediaSource{Audio: &livekit.AudioConfig{CaptureAll: true}}},
+			Outputs: []*livekit.Output{
+				{Config: &livekit.Output_Stream{Stream: &livekit.StreamOutput{Destinations: []*livekit.StreamDestination{
+					{Id: "d1", Url: "srt://public6.example:9000"},
+				}}}},
+				{Config: &livekit.Output_File{File: &livekit.FileOutput{Filepath: "out.ogg"}}},
+			},
+		}}},
+	} {
+		req.EgressId = "EG_handlerLookup"
+		req.Token = "token"
+		req.WsUrl = "wss://test"
+
+		validated, err := GetValidatedPipelineConfig(context.Background(), conf, req)
+		require.NoError(t, err, "%T", req.Request)
+		require.Len(t, validated.StreamLookupFailures, 1, "%T", req.Request)
+		failedInfo := validated.Info.StreamResults[0]
+		require.Equal(t, livekit.StreamInfo_FAILED, failedInfo.Status)
+
+		base := conf.BaseConfig
+		base.Logging = &logger.Config{Level: "info"}
+		body, err := yaml.Marshal(NewHandlerConfig(base, "EGH_handlerLookup", t.TempDir(), validated))
+		require.NoError(t, err)
+		looked := len(r.looked)
+
+		handler, err := NewPipelineConfig(string(body), req)
+		require.NoError(t, err, "%T", req.Request)
+		require.Equal(t, looked, len(r.looked), "handler looked up a failed stream again")
+		require.Equal(t, 0, handler.GetStreamConfig().streamCount(), "%T", req.Request)
+		require.Equal(t, int32(1), handler.OutputCount.Load(), "%T", req.Request)
+		require.Len(t, handler.Info.StreamResults, 1)
+		got := handler.Info.StreamResults[0]
+		require.Equal(t, livekit.StreamInfo_FAILED, got.Status)
+		require.Equal(t, failedInfo.Url, got.Url)
+		require.Equal(t, failedInfo.Id, got.Id)
+		require.Equal(t, failedInfo.Error, got.Error)
+	}
 }
 
 func lookupErrorCode(err error) psrpc.ErrorCode {

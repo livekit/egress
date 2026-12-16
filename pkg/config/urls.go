@@ -60,7 +60,7 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
 			destErr := destinationError(redacted, err)
 			if isLookupFailure(err) {
-				return failedStream(id, parsed, redacted, destErr), destErr
+				return failedStream(id, parsed, redacted, destErr.Error()), destErr
 			}
 			return nil, destErr
 		}
@@ -99,7 +99,7 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 	return stream, nil
 }
 
-func failedStream(id, parsed, redacted string, err error) *Stream {
+func failedStream(id, parsed, redacted, errMsg string) *Stream {
 	stream := &Stream{
 		ParsedUrl:   parsed,
 		RedactedUrl: redacted,
@@ -107,7 +107,7 @@ func failedStream(id, parsed, redacted string, err error) *Stream {
 			Id:     id,
 			Url:    redacted,
 			Status: livekit.StreamInfo_FAILED,
-			Error:  err.Error(),
+			Error:  errMsg,
 		},
 	}
 	stream.UpdateEndTime(time.Now().UnixNano())
