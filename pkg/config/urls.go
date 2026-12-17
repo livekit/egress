@@ -107,7 +107,13 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 	if outputType != types.OutputTypeRTMP {
 		stream.StreamInfo.StartedAt = time.Now().UnixNano()
 	}
-	o.Streams.Store(parsed, stream)
+	// another add may have registered the url while the host was being looked up
+	if _, loaded := o.Streams.LoadOrStore(parsed, stream); loaded {
+		if id != "" {
+			o.destinationIDs.Delete(id)
+		}
+		return nil, errors.ErrInvalidInput("duplicate stream url")
+	}
 
 	return stream, nil
 }

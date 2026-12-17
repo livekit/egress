@@ -20,7 +20,9 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -633,6 +635,60 @@ func TestStreamLookupFailureReachesHandler(t *testing.T) {
 		require.Equal(t, failedInfo.Id, got.Id)
 		require.Equal(t, failedInfo.Error, got.Error)
 	}
+}
+
+// blockingResolver holds the first lookup until release is closed, then answers from fakeDNS.
+type blockingResolver struct {
+	fakeResolver
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if r.calls.Add(1) == 1 {
+		close(r.started)
+		<-r.release
+	}
+	return r.fakeResolver.LookupNetIP(ctx, network, host)
+}
+
+func TestAddStreamDuringLookup(t *testing.T) {
+	r := &blockingResolver{started: make(chan struct{}), release: make(chan struct{})}
+	prev := destinationResolver
+	destinationResolver = r
+	t.Cleanup(func() { destinationResolver = prev })
+
+	const streamUrl = "rtmp://public.example/live/key"
+	o := &StreamConfig{blockPrivateAddresses: true}
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := o.AddStream(context.Background(), "first", streamUrl, types.OutputTypeRTMP)
+		waiting <- err
+	}()
+	select {
+	case <-r.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first lookup did not start")
+	}
+
+	added, err := o.AddStream(context.Background(), "second", streamUrl, types.OutputTypeRTMP)
+	require.NoError(t, err)
+	close(r.release)
+
+	select {
+	case err = <-waiting:
+		require.ErrorContains(t, err, "duplicate stream url")
+	case <-time.After(5 * time.Second):
+		t.Fatal("first add did not return")
+	}
+	stored, ok := o.Streams.Load(streamUrl)
+	require.True(t, ok)
+	require.Same(t, added, stored)
+
+	// the refused add does not keep its destination id
+	_, err = o.AddStream(context.Background(), "first", "rtmp://public6.example/live/key", types.OutputTypeRTMP)
+	require.NoError(t, err)
 }
 
 func lookupErrorCode(err error) psrpc.ErrorCode {
