@@ -59,6 +59,12 @@ func checkStreamDestination(ctx context.Context, rawUrl string, outputType types
 	return rawUrl, nil
 }
 
+// isLookupFailure reports whether the destination check failed because the host
+// could not be looked up, rather than because it resolved to a refused address.
+func isLookupFailure(err error) bool {
+	return errors.Is(err, netguard.ErrUnresolvedHost) || errors.Is(err, netguard.ErrResolverUnavailable)
+}
+
 func destinationError(redactedUrl string, err error) error {
 	if errors.Is(err, netguard.ErrResolverUnavailable) {
 		return egerrors.ErrUrlLookupUnavailable(redactedUrl, err.Error())

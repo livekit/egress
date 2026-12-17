@@ -48,16 +48,25 @@ func (o *StreamConfig) AddDestination(ctx context.Context, d *livekit.StreamDest
 	return o.AddStream(ctx, d.Id, d.Url, outputType)
 }
 
+// StreamLookupError is returned by AddStream when the url's host lookup fails.
+// Stream is the stream marked failed; it is not added.
+type StreamLookupError struct {
+	Stream *Stream
+	err    error
+}
+
+func (e *StreamLookupError) Error() string {
+	return e.err.Error()
+}
+
+func (e *StreamLookupError) Unwrap() error {
+	return e.err
+}
+
 func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputType types.OutputType) (*Stream, error) {
 	parsed, redacted, streamID, err := o.ValidateUrl(rawUrl, outputType)
 	if err != nil {
 		return nil, err
-	}
-	dial := parsed
-	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
-		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
-			return nil, destinationError(redacted, err)
-		}
 	}
 	if _, ok := o.Streams.Load(parsed); ok {
 		return nil, errors.ErrInvalidInput("duplicate stream url")
@@ -66,6 +75,16 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 		// the stream may have been added while the ingest list was unavailable
 		if _, ok := o.Streams.Load(rawUrl); ok {
 			return nil, errors.ErrInvalidInput("duplicate stream url")
+		}
+	}
+	dial := parsed
+	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
+		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
+			destErr := destinationError(redacted, err)
+			if isLookupFailure(err) {
+				return nil, &StreamLookupError{Stream: failedStream(id, parsed, redacted, destErr.Error()), err: destErr}
+			}
+			return nil, destErr
 		}
 	}
 	if id != "" {
@@ -88,9 +107,30 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 	if outputType != types.OutputTypeRTMP {
 		stream.StreamInfo.StartedAt = time.Now().UnixNano()
 	}
-	o.Streams.Store(parsed, stream)
+	// another add may have registered the url while the host was being looked up
+	if _, loaded := o.Streams.LoadOrStore(parsed, stream); loaded {
+		if id != "" {
+			o.destinationIDs.Delete(id)
+		}
+		return nil, errors.ErrInvalidInput("duplicate stream url")
+	}
 
 	return stream, nil
+}
+
+func failedStream(id, parsed, redacted, errMsg string) *Stream {
+	stream := &Stream{
+		ParsedUrl:   parsed,
+		RedactedUrl: redacted,
+		StreamInfo: &livekit.StreamInfo{
+			Id:     id,
+			Url:    redacted,
+			Status: livekit.StreamInfo_FAILED,
+			Error:  errMsg,
+		},
+	}
+	stream.UpdateEndTime(time.Now().UnixNano())
+	return stream
 }
 
 // hasFixedHost reports whether the url names a service whose ingest host egress chooses.
