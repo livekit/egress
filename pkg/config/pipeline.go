@@ -635,7 +635,7 @@ func (c *BaseConfig) TemplateSourceIsSDK(req interface {
 	GetAudioOnly() bool
 	GetCustomBaseUrl() string
 }) bool {
-	return c.UsesTemplateSDKCompositing(req.GetCustomBaseUrl()) || ShouldUseSDKSource(req)
+	return egress.UsesSDKSource(req, egress.CostOptions{TemplateSDK: c.EnableTemplateSDK})
 }
 
 func (c *BaseConfig) IsSDKSourceRequest(req *rpc.StartEgressRequest) bool {

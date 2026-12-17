@@ -19,14 +19,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/livekit/protocol/egress"
+
 	"github.com/livekit/egress/pkg/config"
 )
 
 func TestCheckMemoryAdmissionLocked_Legacy(t *testing.T) {
 	m := &Monitor{
 		cpuCostConfig: &config.CPUCostConfig{
-			MaxMemory:    10, // 10 GB
-			MemoryCost:   1,  // 1 GB per request
+			MaxMemory:    10,                              // 10 GB
+			CostTable:    egress.CostTable{MemoryCost: 1}, // 1 GB per request
 			MemorySource: config.MemorySourceProcRSS,
 		},
 		memoryUsage: 5, // 5 GB current usage
@@ -47,7 +49,7 @@ func TestCheckMemoryAdmissionLocked_CgroupWorkingSet(t *testing.T) {
 	m := &Monitor{
 		cpuCostConfig: &config.CPUCostConfig{
 			MaxMemory:    10,
-			MemoryCost:   1,
+			CostTable:    egress.CostTable{MemoryCost: 1},
 			MemorySource: config.MemorySourceCgroup,
 		},
 		cgroupUsageBytes: 5 * gb,
@@ -69,7 +71,7 @@ func TestCheckMemoryAdmissionLocked_FallbackToProcRSS(t *testing.T) {
 	m := &Monitor{
 		cpuCostConfig: &config.CPUCostConfig{
 			MaxMemory:    10,
-			MemoryCost:   1,
+			CostTable:    egress.CostTable{MemoryCost: 1},
 			MemorySource: config.MemorySourceCgroup,
 		},
 		memoryUsage: 5,
@@ -104,7 +106,7 @@ func TestCheckMemoryAdmissionLocked_WithPendingMemory(t *testing.T) {
 	m := &Monitor{
 		cpuCostConfig: &config.CPUCostConfig{
 			MaxMemory:    10,
-			MemoryCost:   1,
+			CostTable:    egress.CostTable{MemoryCost: 1},
 			MemorySource: config.MemorySourceProcRSS,
 		},
 		memoryUsage: 5,
