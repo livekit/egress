@@ -23,21 +23,15 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/livekit/egress/pkg/errors"
+	"github.com/livekit/protocol/egress"
 	"github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/rpc"
 	"github.com/livekit/protocol/utils"
 )
 
 const (
-	roomCompositeCpuCost      = 4
-	audioRoomCompositeCpuCost = 1
-	webCpuCost                = 4
-	audioWebCpuCost           = 1
-	participantCpuCost        = 2
-	trackCompositeCpuCost     = 1
-	trackCpuCost              = 0.5
-	maxCpuUtilization         = 0.8
-	maxUploadQueue            = 60
+	maxCpuUtilization = 0.8
+	maxUploadQueue    = 60
 
 	defaultTemplatePort         = 7980
 	defaultTemplateBaseTemplate = "http://localhost:%d/"
@@ -89,20 +83,11 @@ const (
 )
 
 type CPUCostConfig struct {
-	MaxCpuUtilization               float64 `yaml:"max_cpu_utilization"` // maximum allowed CPU utilization when deciding to accept a request. Default to 80%
-	MaxMemory                       float64 `yaml:"max_memory"`          // maximum allowed memory usage in GB. 0 to disable
-	MemoryCost                      float64 `yaml:"memory_cost"`         // minimum memory in GB
-	RoomCompositeCpuCost            float64 `yaml:"room_composite_cpu_cost"`
-	AudioRoomCompositeCpuCost       float64 `yaml:"audio_room_composite_cpu_cost"`
-	SDKAudioRoomCompositeCpuCost    float64 `yaml:"sdk_audio_room_composite_cpu_cost"`
-	SDKAudioRoomCompositeMemoryCost float64 `yaml:"sdk_audio_room_composite_memory_cost"`
-	WebCpuCost                      float64 `yaml:"web_cpu_cost"`
-	AudioWebCpuCost                 float64 `yaml:"audio_web_cpu_cost"`
-	ParticipantCpuCost              float64 `yaml:"participant_cpu_cost"`
-	TrackCompositeCpuCost           float64 `yaml:"track_composite_cpu_cost"`
-	TrackCpuCost                    float64 `yaml:"track_cpu_cost"`
-	TrackMemoryCost                 float64 `yaml:"track_memory_cost"`
-	MaxPulseClients                 int     `yaml:"max_pulse_clients"` // pulse client limit for launching chrome
+	MaxCpuUtilization float64 `yaml:"max_cpu_utilization"` // maximum allowed CPU utilization when deciding to accept a request. Default to 80%
+	MaxMemory         float64 `yaml:"max_memory"`          // maximum allowed memory usage in GB. 0 to disable
+	MaxPulseClients   int     `yaml:"max_pulse_clients"`   // pulse client limit for launching chrome
+
+	egress.CostTable `yaml:",inline"` // CPU and memory cost of each request type
 
 	// Memory source configuration (cgroup-aware memory accounting)
 	MemorySource       MemorySource `yaml:"memory_source"`         // memory measurement source: proc_rss, cgroup
@@ -171,36 +156,7 @@ func (c *ServiceConfig) InitDefaults() {
 	if c.MaxCpuUtilization <= 0 || c.MaxCpuUtilization > 1 {
 		c.MaxCpuUtilization = maxCpuUtilization
 	}
-	if c.RoomCompositeCpuCost <= 0 {
-		c.RoomCompositeCpuCost = roomCompositeCpuCost
-	}
-	if c.AudioRoomCompositeCpuCost <= 0 {
-		c.AudioRoomCompositeCpuCost = audioRoomCompositeCpuCost
-	}
-	if c.SDKAudioRoomCompositeCpuCost <= 0 {
-		c.SDKAudioRoomCompositeCpuCost = c.AudioRoomCompositeCpuCost
-	}
-	if c.SDKAudioRoomCompositeMemoryCost <= 0 {
-		c.SDKAudioRoomCompositeMemoryCost = c.MemoryCost
-	}
-	if c.WebCpuCost <= 0 {
-		c.WebCpuCost = webCpuCost
-	}
-	if c.AudioWebCpuCost <= 0 {
-		c.AudioWebCpuCost = audioWebCpuCost
-	}
-	if c.ParticipantCpuCost <= 0 {
-		c.ParticipantCpuCost = participantCpuCost
-	}
-	if c.TrackCompositeCpuCost <= 0 {
-		c.TrackCompositeCpuCost = trackCompositeCpuCost
-	}
-	if c.TrackCpuCost <= 0 {
-		c.TrackCpuCost = trackCpuCost
-	}
-	if c.TrackMemoryCost <= 0 {
-		c.TrackMemoryCost = c.MemoryCost
-	}
+	c.CostTable.ApplyDefaults()
 	if c.MaxPulseClients == 0 {
 		c.MaxPulseClients = defaultMaxPulseClients
 	}

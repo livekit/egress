@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/livekit/protocol/egress"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/rpc"
 
@@ -28,17 +29,20 @@ import (
 func TestCostsForRequest(t *testing.T) {
 	m := &Monitor{
 		cpuCostConfig: &config.CPUCostConfig{
-			RoomCompositeCpuCost:            4,
-			AudioRoomCompositeCpuCost:       1,
-			SDKAudioRoomCompositeCpuCost:    0.5,
-			SDKAudioRoomCompositeMemoryCost: 1,
-			WebCpuCost:                      4.5,
-			AudioWebCpuCost:                 1.5,
-			ParticipantCpuCost:              2,
-			TrackCompositeCpuCost:           2.5,
-			TrackCpuCost:                    0.2,
-			TrackMemoryCost:                 1,
-			MemoryCost:                      3,
+			CostTable: egress.CostTable{
+				RoomCompositeCpuCost:            4,
+				RoomComposite1080p60CpuCost:     5,
+				AudioRoomCompositeCpuCost:       1,
+				SDKAudioRoomCompositeCpuCost:    0.5,
+				SDKAudioRoomCompositeMemoryCost: 1,
+				WebCpuCost:                      4.5,
+				AudioWebCpuCost:                 1.5,
+				ParticipantCpuCost:              2,
+				TrackCompositeCpuCost:           2.5,
+				TrackCpuCost:                    0.2,
+				TrackMemoryCost:                 1,
+				MemoryCost:                      3,
+			},
 		},
 		baseConfig: &config.BaseConfig{},
 	}
@@ -70,6 +74,13 @@ func TestCostsForRequest(t *testing.T) {
 			name: "room composite video",
 			req:  roomComposite(&livekit.RoomCompositeEgressRequest{}),
 			cpu:  4, memory: 3, isWeb: true,
+		},
+		{
+			name: "room composite 1080p60",
+			req: roomComposite(&livekit.RoomCompositeEgressRequest{
+				Options: &livekit.RoomCompositeEgressRequest_Preset{Preset: livekit.EncodingOptionsPreset_H264_1080P_60},
+			}),
+			cpu: 5, memory: 3, isWeb: true,
 		},
 		{
 			name: "room composite audio sdk",
@@ -210,4 +221,22 @@ func TestCostsForRequest(t *testing.T) {
 			require.Equal(t, tc.isWeb, costs.isWeb, "isWeb")
 		})
 	}
+}
+
+func TestCostsForRequestTemplateSDK(t *testing.T) {
+	m := &Monitor{
+		cpuCostConfig: &config.CPUCostConfig{
+			CostTable: egress.CostTable{RoomCompositeCpuCost: 4, MemoryCost: 3},
+		},
+		baseConfig: &config.BaseConfig{EnableTemplateSDK: true},
+	}
+	roomComposite := func(r *livekit.RoomCompositeEgressRequest) *rpc.StartEgressRequest {
+		return &rpc.StartEgressRequest{Request: &rpc.StartEgressRequest_RoomComposite{RoomComposite: r}}
+	}
+
+	costs := m.costsForRequest(roomComposite(&livekit.RoomCompositeEgressRequest{Layout: "grid"}))
+	require.Equal(t, requestCosts{cpu: 4, memory: 3, isWeb: false}, costs)
+
+	costs = m.costsForRequest(roomComposite(&livekit.RoomCompositeEgressRequest{CustomBaseUrl: "https://example.com"}))
+	require.Equal(t, requestCosts{cpu: 4, memory: 3, isWeb: true}, costs)
 }
