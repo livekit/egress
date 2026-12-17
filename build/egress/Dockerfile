@@ -145,6 +145,9 @@ COPY build/egress/entrypoint.sh /
 # hitting a max Chrome instances bottleneck
 RUN echo "rlimit-nofile = -1" >> /etc/pulse/daemon.conf
 
+# 1e6 / rate must be an integer or the null-sink timer drifts; matches pulse.SinkSampleRate in egress
+RUN printf 'default-sample-rate = 50000\nalternate-sample-rate = 50000\n' >> /etc/pulse/daemon.conf
+
 # run
 USER egress
 ENV PATH=${PATH}:/chrome

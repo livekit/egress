@@ -10,6 +10,11 @@ import (
 	"github.com/livekit/egress/pkg/errors"
 )
 
+// SinkSampleRate is the rate of the null-sinks chrome plays into. 1e6/SinkSampleRate must be an integer:
+// the null-sink advances its timer in whole microseconds per rendered chunk, so any other rate makes it
+// consume audio faster than real time. build/*/Dockerfile set the same value as the pulse default rate.
+const SinkSampleRate = 50000
+
 func Clients() (int, error) {
 	info, err := List()
 	if err != nil {

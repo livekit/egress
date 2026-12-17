@@ -43,6 +43,7 @@ import (
 
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
+	"github.com/livekit/egress/pkg/pipeline/source/pulse"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/logger/medialogutils"
@@ -164,6 +165,7 @@ func (s *WebSource) createPulseSink(ctx context.Context, p *config.PipelineConfi
 		"load-module", "module-null-sink",
 		fmt.Sprintf("sink_name=\"%s\"", p.Info.EgressId),
 		fmt.Sprintf("sink_properties=device.description=\"%s\"", p.Info.EgressId),
+		fmt.Sprintf("rate=%d", pulse.SinkSampleRate),
 	)
 	var b bytes.Buffer
 	l := medialogutils.NewCmdLogger(func(s string) {

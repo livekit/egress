@@ -27,6 +27,7 @@ import (
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/gstreamer"
+	"github.com/livekit/egress/pkg/pipeline/source/pulse"
 	"github.com/livekit/egress/pkg/pipeline/tempo"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
@@ -142,6 +143,20 @@ func (b *AudioBin) buildWebInput() error {
 		return errors.ErrGstPipelineError(err)
 	}
 	if err = b.bin.AddElement(pulseSrc); err != nil {
+		return err
+	}
+
+	// read at the sink rate so audioresample, not pulse's speex-float-1, converts to the output rate
+	pulseCaps, err := gst.NewElement("capsfilter")
+	if err != nil {
+		return errors.ErrGstPipelineError(err)
+	}
+	if err = pulseCaps.SetProperty("caps", gst.NewCapsFromString(
+		fmt.Sprintf("audio/x-raw,rate=%d", pulse.SinkSampleRate),
+	)); err != nil {
+		return errors.ErrGstPipelineError(err)
+	}
+	if err = b.bin.AddElement(pulseCaps); err != nil {
 		return err
 	}
 

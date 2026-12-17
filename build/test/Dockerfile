@@ -199,6 +199,8 @@ RUN if [ "$TARGETPLATFORM" = "linux/arm64" ]; then ARCH=arm64; else ARCH=amd64; 
 
 # create egress user
 RUN useradd -ms /bin/bash -g root -G sudo,pulse,pulse-access egress
+# 1e6 / rate must be an integer or the null-sink timer drifts; matches pulse.SinkSampleRate in egress
+RUN printf 'default-sample-rate = 50000\nalternate-sample-rate = 50000\n' >> /etc/pulse/daemon.conf
 RUN mkdir -p home/egress/tmp home/egress/.cache/xdgr && \
     chown -R egress /home/egress
 RUN mkdir -p /out/output && chown -R egress /out
