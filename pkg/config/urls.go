@@ -48,22 +48,25 @@ func (o *StreamConfig) AddDestination(ctx context.Context, d *livekit.StreamDest
 	return o.AddStream(ctx, d.Id, d.Url, outputType)
 }
 
-// AddStream adds a stream output. When the url's host lookup fails, it also returns
-// the stream marked failed, without adding it.
+// StreamLookupError is returned by AddStream when the url's host lookup fails.
+// Stream is the stream marked failed; it is not added.
+type StreamLookupError struct {
+	Stream *Stream
+	err    error
+}
+
+func (e *StreamLookupError) Error() string {
+	return e.err.Error()
+}
+
+func (e *StreamLookupError) Unwrap() error {
+	return e.err
+}
+
 func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputType types.OutputType) (*Stream, error) {
 	parsed, redacted, streamID, err := o.ValidateUrl(rawUrl, outputType)
 	if err != nil {
 		return nil, err
-	}
-	dial := parsed
-	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
-		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
-			destErr := destinationError(redacted, err)
-			if isLookupFailure(err) {
-				return failedStream(id, parsed, redacted, destErr.Error()), destErr
-			}
-			return nil, destErr
-		}
 	}
 	if _, ok := o.Streams.Load(parsed); ok {
 		return nil, errors.ErrInvalidInput("duplicate stream url")
@@ -72,6 +75,16 @@ func (o *StreamConfig) AddStream(ctx context.Context, id, rawUrl string, outputT
 		// the stream may have been added while the ingest list was unavailable
 		if _, ok := o.Streams.Load(rawUrl); ok {
 			return nil, errors.ErrInvalidInput("duplicate stream url")
+		}
+	}
+	dial := parsed
+	if o.blockPrivateAddresses && !hasFixedHost(rawUrl) {
+		if dial, err = checkStreamDestination(ctx, parsed, outputType); err != nil {
+			destErr := destinationError(redacted, err)
+			if isLookupFailure(err) {
+				return nil, &StreamLookupError{Stream: failedStream(id, parsed, redacted, destErr.Error()), err: destErr}
+			}
+			return nil, destErr
 		}
 	}
 	if id != "" {

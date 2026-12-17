@@ -77,6 +77,7 @@ func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.En
 
 	// stream output
 	var stream *livekit.StreamOutput
+	var lookupErr error
 	switch len(streams) {
 	case 0:
 		if r, ok := req.(egress.EncodedOutputDeprecated); ok {
@@ -120,10 +121,14 @@ func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.En
 		}
 
 		numStreams := conf.streamCount()
-		p.Outputs[types.EgressTypeStream] = []OutputConfig{conf}
-		p.OutputCount.Add(int32(numStreams))
-		if p.VideoEnabled {
-			p.VideoEncoding = true
+		if conf.allFailed() {
+			lookupErr = conf.lookupErr
+		} else {
+			p.Outputs[types.EgressTypeStream] = []OutputConfig{conf}
+			p.OutputCount.Add(int32(numStreams))
+			if p.VideoEnabled {
+				p.VideoEncoding = true
+			}
 		}
 
 		streamInfoList := conf.streamInfos()
@@ -139,6 +144,9 @@ func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.En
 			}
 
 			p.Info.Result = &livekit.EgressInfo_Stream{Stream: &livekit.StreamInfoList{Info: streamInfoList}} //nolint:staticcheck // keep deprecated field for older clients
+		}
+		if conf.allFailed() {
+			stream = nil
 		}
 	}
 
@@ -213,8 +221,8 @@ func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.En
 	}
 
 	if p.OutputCount.Load() == 0 {
-		if conf := p.GetStreamConfig(); conf != nil && conf.lookupErr != nil {
-			return conf.lookupErr
+		if lookupErr != nil {
+			return lookupErr
 		}
 		return errors.ErrInvalidInput("output")
 	}
@@ -239,6 +247,7 @@ func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressReq
 	}
 
 	var hasFile, hasStream, hasSegments bool
+	var lookupErr error
 	var fileCount, streamCount, segmentCount int
 
 	for _, output := range outputs {
@@ -322,13 +331,18 @@ func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressReq
 				return err
 			}
 
+			p.Info.StreamResults = conf.streamInfos()
+			if conf.allFailed() {
+				hasStream = false
+				lookupErr = conf.lookupErr
+				continue
+			}
+
 			p.Outputs[egressType] = []OutputConfig{conf}
 			p.OutputCount.Add(int32(conf.streamCount()))
 			if p.VideoEnabled && !p.Passthrough {
 				p.VideoEncoding = true
 			}
-
-			p.Info.StreamResults = conf.streamInfos()
 
 		case *livekit.Output_Segments:
 			segmentCount++
@@ -373,8 +387,8 @@ func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressReq
 	}
 
 	if p.OutputCount.Load() == 0 {
-		if conf := p.GetStreamConfig(); conf != nil && conf.lookupErr != nil {
-			return conf.lookupErr
+		if lookupErr != nil {
+			return lookupErr
 		}
 		return errors.ErrInvalidInput("output")
 	}

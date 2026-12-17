@@ -291,11 +291,15 @@ func TestStreamLookupFailure(t *testing.T) {
 			FileOutputs:   files,
 		}}}
 	}
-	egress := func(stream *livekit.StreamOutput) *rpc.StartEgressRequest {
+	egress := func(stream *livekit.StreamOutput, files ...*livekit.FileOutput) *rpc.StartEgressRequest {
+		outputs := []*livekit.Output{{Config: &livekit.Output_Stream{Stream: stream}}}
+		for _, f := range files {
+			outputs = append(outputs, &livekit.Output{Config: &livekit.Output_File{File: f}})
+		}
 		return &rpc.StartEgressRequest{Request: &rpc.StartEgressRequest_Egress{Egress: &livekit.StartEgressRequest{
 			RoomName: "room",
 			Source:   &livekit.StartEgressRequest_Media{Media: &livekit.MediaSource{Audio: &livekit.AudioConfig{CaptureAll: true}}},
-			Outputs:  []*livekit.Output{{Config: &livekit.Output_Stream{Stream: stream}}},
+			Outputs:  outputs,
 		}}}
 	}
 	validate := func(req *rpc.StartEgressRequest) (*PipelineConfig, error) {
@@ -304,15 +308,18 @@ func TestStreamLookupFailure(t *testing.T) {
 		req.WsUrl = "wss://test"
 		return GetValidatedPipelineConfig(context.Background(), conf, req)
 	}
-	requireStreams := func(t *testing.T, p *PipelineConfig, connected []string, failed map[string]psrpc.ErrorCode) {
+	// failed maps each failed host to text its error must contain.
+	requireStreams := func(t *testing.T, p *PipelineConfig, connected []string, failed map[string]string) {
 		t.Helper()
-		o := p.GetStreamConfig()
-		require.NotNil(t, o)
 		var got []string
-		o.Streams.Range(func(url, _ any) bool {
-			got = append(got, url.(string))
-			return true
-		})
+		if o := p.GetStreamConfig(); o != nil {
+			o.Streams.Range(func(url, _ any) bool {
+				got = append(got, url.(string))
+				return true
+			})
+		} else {
+			require.Empty(t, connected, "no stream output was registered")
+		}
 		require.ElementsMatch(t, connected, got)
 
 		require.Len(t, p.Info.StreamResults, len(connected)+len(failed))
@@ -320,21 +327,24 @@ func TestStreamLookupFailure(t *testing.T) {
 		for _, info := range p.Info.StreamResults {
 			u, err := url.Parse(info.Url)
 			require.NoError(t, err)
-			if _, ok := failed[u.Hostname()]; !ok {
+			want, ok := failed[u.Hostname()]
+			if !ok {
 				require.Equal(t, livekit.StreamInfo_ACTIVE, info.Status, info.Url)
 				continue
 			}
 			failedHosts = append(failedHosts, u.Hostname())
 			require.Equal(t, livekit.StreamInfo_FAILED, info.Status, info.Url)
 			require.Contains(t, info.Error, info.Url)
+			require.Contains(t, info.Error, want, info.Url)
 			require.NotContains(t, info.Error, "/key")
 			require.NotZero(t, info.EndedAt, info.Url)
 		}
 		require.Len(t, failedHosts, len(failed))
-		for host, code := range failed {
-			require.Equal(t, code, lookupErrorCode(o.lookupErr), host)
-		}
 	}
+	const (
+		unresolved  = "host did not resolve"
+		unavailable = "host lookup unavailable"
+	)
 
 	t.Run("unresolved host fails only its stream", func(t *testing.T) {
 		useFakeDNS(t)
@@ -345,7 +355,7 @@ func TestStreamLookupFailure(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int32(1), p.OutputCount.Load())
 		requireStreams(t, p, []string{"rtmp://public.example/live/key"},
-			map[string]psrpc.ErrorCode{"unresolvable.example": psrpc.InvalidArgument})
+			map[string]string{"unresolvable.example": unresolved})
 	})
 
 	t.Run("unavailable lookup fails only its stream", func(t *testing.T) {
@@ -357,7 +367,30 @@ func TestStreamLookupFailure(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int32(1), p.OutputCount.Load())
 		requireStreams(t, p, []string{"rtmp://public.example/live/key"},
-			map[string]psrpc.ErrorCode{"timeout.example": psrpc.Unavailable})
+			map[string]string{"timeout.example": unavailable})
+	})
+
+	t.Run("each failed stream keeps its own error", func(t *testing.T) {
+		useFakeDNS(t)
+		for _, req := range []*rpc.StartEgressRequest{
+			roomComposite(&livekit.StreamOutput{Urls: []string{
+				"rtmp://unresolvable.example/live/key",
+				"rtmp://public.example/live/key",
+				"rtmp://timeout.example/live/key",
+			}}),
+			egress(&livekit.StreamOutput{Urls: []string{
+				"rtmp://timeout.example/live/key",
+				"rtmp://public.example/live/key",
+				"rtmp://unresolvable.example/live/key",
+			}}),
+		} {
+			p, err := validate(req)
+			require.NoError(t, err, "%T", req.Request)
+			requireStreams(t, p, []string{"rtmp://public.example/live/key"}, map[string]string{
+				"unresolvable.example": unresolved,
+				"timeout.example":      unavailable,
+			})
+		}
 	})
 
 	t.Run("failed destination keeps its id", func(t *testing.T) {
@@ -375,16 +408,48 @@ func TestStreamLookupFailure(t *testing.T) {
 		require.ElementsMatch(t, []string{"good/ACTIVE", "bad/FAILED"}, ids)
 	})
 
-	t.Run("file output starts without its only stream", func(t *testing.T) {
+	t.Run("other outputs start without a stream output", func(t *testing.T) {
 		useFakeDNS(t)
-		p, err := validate(roomComposite(
-			&livekit.StreamOutput{Urls: []string{"rtmp://unresolvable.example/live/key"}},
-			&livekit.EncodedFileOutput{Filepath: "out.mp4"},
-		))
-		require.NoError(t, err)
-		require.Equal(t, int32(1), p.OutputCount.Load())
-		requireStreams(t, p, nil,
-			map[string]psrpc.ErrorCode{"unresolvable.example": psrpc.InvalidArgument})
+		for _, req := range []*rpc.StartEgressRequest{
+			roomComposite(
+				&livekit.StreamOutput{Urls: []string{"rtmp://unresolvable.example/live/key", "rtmp://timeout.example/live/key"}},
+				&livekit.EncodedFileOutput{Filepath: "out.mp4"},
+			),
+			egress(
+				&livekit.StreamOutput{Urls: []string{"rtmp://unresolvable.example/live/key", "rtmp://timeout.example/live/key"}},
+				&livekit.FileOutput{Filepath: "out.mp4"},
+			),
+		} {
+			p, err := validate(req)
+			require.NoError(t, err, "%T", req.Request)
+			require.Nil(t, p.GetStreamConfig(), "%T", req.Request)
+			require.Equal(t, int32(1), p.OutputCount.Load(), "%T", req.Request)
+			requireStreams(t, p, nil, map[string]string{
+				"unresolvable.example": unresolved,
+				"timeout.example":      unavailable,
+			})
+		}
+	})
+
+	t.Run("failed stream does not choose the file codec", func(t *testing.T) {
+		useFakeDNS(t)
+		for _, req := range []*rpc.StartEgressRequest{
+			{Request: &rpc.StartEgressRequest_RoomComposite{RoomComposite: &livekit.RoomCompositeEgressRequest{
+				RoomName:      "room",
+				AudioOnly:     true,
+				StreamOutputs: []*livekit.StreamOutput{{Urls: []string{"rtmp://unresolvable.example/live/key"}}},
+				FileOutputs:   []*livekit.EncodedFileOutput{{FileType: livekit.EncodedFileType_OGG, Filepath: "out.ogg"}},
+			}}},
+			egress(
+				&livekit.StreamOutput{Destinations: []*livekit.StreamDestination{{Id: "d1", Url: "srt://unresolvable.example:9000"}}},
+				&livekit.FileOutput{FileType: livekit.EncodedFileType_OGG, Filepath: "out.ogg"},
+			),
+		} {
+			p, err := validate(req)
+			require.NoError(t, err, "%T", req.Request)
+			require.Nil(t, p.GetStreamConfig(), "%T", req.Request)
+			require.Equal(t, types.MimeTypeOpus, p.AudioOutCodec, "%T", req.Request)
+		}
 	})
 
 	t.Run("refused when no output is left", func(t *testing.T) {
@@ -403,6 +468,43 @@ func TestStreamLookupFailure(t *testing.T) {
 		} {
 			_, err := validate(c.req)
 			require.Equal(t, c.code, lookupErrorCode(err), "%T", c.req.Request)
+		}
+	})
+
+	t.Run("duplicate urls are refused", func(t *testing.T) {
+		for _, req := range []*rpc.StartEgressRequest{
+			roomComposite(&livekit.StreamOutput{Destinations: []*livekit.StreamDestination{
+				{Id: "d1", Url: "srt://public.example:9000"},
+				{Id: "d2", Url: "srt://public.example:9000"},
+			}}),
+			egress(&livekit.StreamOutput{Urls: []string{
+				"rtmp://public.example/live/key",
+				"rtmp://public.example/live/key",
+			}}),
+		} {
+			// the second lookup of a host would fail
+			r := &answerOnceResolver{seen: make(map[string]bool)}
+			prev := destinationResolver
+			destinationResolver = r
+			_, err := validate(req)
+			destinationResolver = prev
+			require.ErrorContains(t, err, "duplicate stream url", "%T", req.Request)
+			require.Equal(t, []string{"public.example"}, r.looked, "%T", req.Request)
+		}
+
+		useFakeDNS(t)
+		for _, req := range []*rpc.StartEgressRequest{
+			roomComposite(&livekit.StreamOutput{Urls: []string{
+				"rtmp://unresolvable.example/live/key",
+				"rtmp://unresolvable.example/live/key",
+			}}, &livekit.EncodedFileOutput{Filepath: "out.mp4"}),
+			egress(&livekit.StreamOutput{Destinations: []*livekit.StreamDestination{
+				{Id: "d1", Url: "srt://unresolvable.example:9000"},
+				{Id: "d2", Url: "srt://unresolvable.example:9000"},
+			}}, &livekit.FileOutput{Filepath: "out.mp4"}),
+		} {
+			_, err := validate(req)
+			require.ErrorContains(t, err, "duplicate stream url", "%T", req.Request)
 		}
 	})
 
@@ -425,16 +527,40 @@ func TestStreamLookupFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("update stream still returns the lookup error", func(t *testing.T) {
+	t.Run("update stream returns the lookup error", func(t *testing.T) {
 		useFakeDNS(t)
-		p, err := validate(roomComposite(&livekit.StreamOutput{Urls: []string{"rtmp://public.example/live/key"}}))
+		p, err := validate(roomComposite(&livekit.StreamOutput{Urls: []string{
+			"rtmp://public.example/live/key",
+			"rtmp://unresolvable.example/live/key",
+		}}))
 		require.NoError(t, err)
 		o := p.GetStreamConfig()
-		_, err = o.AddStream(context.Background(), "", "rtmp://unresolvable.example/live/key", types.OutputTypeRTMP)
+
+		// a url that failed at start can be added again
+		stream, err := o.AddStream(context.Background(), "", "rtmp://unresolvable.example/live/key", types.OutputTypeRTMP)
+		require.Nil(t, stream)
+		var lookupErr *StreamLookupError
+		require.ErrorAs(t, err, &lookupErr)
+		require.Equal(t, livekit.StreamInfo_FAILED, lookupErr.Stream.StreamInfo.Status)
 		require.Equal(t, psrpc.InvalidArgument, lookupErrorCode(err))
 		_, ok := o.Streams.Load("rtmp://unresolvable.example/live/key")
 		require.False(t, ok)
 	})
+}
+
+// answerOnceResolver answers the first lookup of each host from fakeDNS and times out after that.
+type answerOnceResolver struct {
+	fakeResolver
+	seen map[string]bool
+}
+
+func (r *answerOnceResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if r.seen[host] {
+		r.looked = append(r.looked, host)
+		return nil, &net.DNSError{Err: "i/o timeout", Name: host, IsTimeout: true}
+	}
+	r.seen[host] = true
+	return r.fakeResolver.LookupNetIP(ctx, network, host)
 }
 
 // recoveringResolver times out on the first lookup of each host and answers from fakeDNS after that.
@@ -498,7 +624,7 @@ func TestStreamLookupFailureReachesHandler(t *testing.T) {
 		handler, err := NewPipelineConfig(string(body), req)
 		require.NoError(t, err, "%T", req.Request)
 		require.Equal(t, looked, len(r.looked), "handler looked up a failed stream again")
-		require.Equal(t, 0, handler.GetStreamConfig().streamCount(), "%T", req.Request)
+		require.Nil(t, handler.GetStreamConfig(), "%T", req.Request)
 		require.Equal(t, int32(1), handler.OutputCount.Load(), "%T", req.Request)
 		require.Len(t, handler.Info.StreamResults, 1)
 		got := handler.Info.StreamResults[0]

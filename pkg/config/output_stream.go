@@ -16,6 +16,7 @@ package config
 
 import (
 	"context"
+	stderrors "errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,8 +41,9 @@ type StreamConfig struct {
 	blockPrivateAddresses bool
 
 	// streams from the start request whose host lookup failed; they are never connected
-	failed    []*livekit.StreamInfo
-	lookupErr error
+	failed     []*livekit.StreamInfo
+	failedUrls map[string]struct{}
+	lookupErr  error
 }
 
 func (o *StreamConfig) BlocksPrivateAddresses() bool {
@@ -52,22 +54,26 @@ func (o *StreamConfig) BlocksPrivateAddresses() bool {
 // fails is kept as failed, so the request's other outputs can still start. A stream listed
 // in StreamLookupFailures is marked failed without being looked up again.
 func (p *PipelineConfig) addRequestStream(ctx context.Context, o *StreamConfig, id, rawUrl string, outputType types.OutputType) error {
+	if _, ok := o.failedUrls[rawUrl]; ok {
+		return errors.ErrInvalidInput("duplicate stream url")
+	}
 	if msg, ok := p.StreamLookupFailures[rawUrl]; ok {
 		parsed, redacted, _, err := o.ValidateUrl(rawUrl, outputType)
 		if err != nil {
 			return err
 		}
-		return o.addFailedStream(failedStream(id, parsed, redacted, msg))
+		return o.addFailedStream(rawUrl, failedStream(id, parsed, redacted, msg))
 	}
 
-	stream, err := o.AddStream(ctx, id, rawUrl, outputType)
+	_, err := o.AddStream(ctx, id, rawUrl, outputType)
 	if err == nil {
 		return nil
 	}
-	if stream == nil || ctx.Err() != nil {
+	var lookupErr *StreamLookupError
+	if !stderrors.As(err, &lookupErr) || ctx.Err() != nil {
 		return err
 	}
-	if addErr := o.addFailedStream(stream); addErr != nil {
+	if addErr := o.addFailedStream(rawUrl, lookupErr.Stream); addErr != nil {
 		return addErr
 	}
 	if o.lookupErr == nil {
@@ -76,18 +82,27 @@ func (p *PipelineConfig) addRequestStream(ctx context.Context, o *StreamConfig, 
 	if p.StreamLookupFailures == nil {
 		p.StreamLookupFailures = make(map[string]string)
 	}
-	p.StreamLookupFailures[rawUrl] = stream.StreamInfo.Error
+	p.StreamLookupFailures[rawUrl] = lookupErr.Stream.StreamInfo.Error
 	return nil
 }
 
-func (o *StreamConfig) addFailedStream(stream *Stream) error {
+func (o *StreamConfig) addFailedStream(rawUrl string, stream *Stream) error {
 	if id := stream.StreamInfo.Id; id != "" {
 		if _, loaded := o.destinationIDs.LoadOrStore(id, struct{}{}); loaded {
 			return errors.ErrInvalidInput("duplicate stream destination id")
 		}
 	}
+	if o.failedUrls == nil {
+		o.failedUrls = make(map[string]struct{})
+	}
+	o.failedUrls[rawUrl] = struct{}{}
 	o.failed = append(o.failed, stream.StreamInfo)
 	return nil
+}
+
+// allFailed reports whether the start request listed streams and every one failed its host lookup.
+func (o *StreamConfig) allFailed() bool {
+	return len(o.failed) > 0 && o.streamCount() == 0
 }
 
 // streamCount returns the number of streams that will be connected.
@@ -160,6 +175,9 @@ func (p *PipelineConfig) getStreamConfig(
 		if err := p.addRequestStream(ctx, conf, d.Id, d.Url, outputType); err != nil {
 			return nil, err
 		}
+	}
+	if conf.allFailed() {
+		return conf, nil
 	}
 
 	switch outputType {
