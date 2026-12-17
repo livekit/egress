@@ -156,7 +156,7 @@ func (c *ServiceConfig) InitDefaults() {
 	if c.MaxCpuUtilization <= 0 || c.MaxCpuUtilization > 1 {
 		c.MaxCpuUtilization = maxCpuUtilization
 	}
-	c.CostTable.ApplyDefaults()
+	c.ApplyDefaults()
 	if c.MaxPulseClients == 0 {
 		c.MaxPulseClients = defaultMaxPulseClients
 	}
