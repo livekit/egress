@@ -637,6 +637,7 @@ func (c *Controller) SendEOS(ctx context.Context, reason string) {
 			case livekit.EgressStatus_EGRESS_STARTING:
 				c.Info.SetAborted(livekit.MsgStoppedBeforeStarted)
 			case livekit.EgressStatus_EGRESS_ACTIVE:
+				c.endingAt = time.Now()
 				c.Info.UpdateStatus(livekit.EgressStatus_EGRESS_ENDING)
 			}
 		})
@@ -648,12 +649,8 @@ func (c *Controller) SendEOS(ctx context.Context, reason string) {
 			livekit.EgressStatus_EGRESS_FAILED:
 			c.p.Stop()
 
-		case livekit.EgressStatus_EGRESS_ACTIVE:
-			c.endingAt = time.Now()
-			c.sendHandlerUpdate(ctx)
-			c.sendEOS()
-
-		case livekit.EgressStatus_EGRESS_ENDING:
+		case livekit.EgressStatus_EGRESS_ACTIVE,
+			livekit.EgressStatus_EGRESS_ENDING:
 			c.sendHandlerUpdate(ctx)
 			c.sendEOS()
 
@@ -801,10 +798,15 @@ func (c *Controller) Close() {
 }
 
 func (c *Controller) observeFinalization() {
-	if c.endingAt.IsZero() || c.Info.Status != livekit.EgressStatus_EGRESS_COMPLETE {
+	c.LockInfo()
+	endingAt := c.endingAt
+	status := c.Info.Status
+	c.UnlockInfo()
+
+	if endingAt.IsZero() || status != livekit.EgressStatus_EGRESS_COMPLETE {
 		return
 	}
-	c.monitor.ObserveFinalization(string(c.RequestType), c.outputsLabel(), time.Since(c.endingAt))
+	c.monitor.ObserveFinalization(string(c.RequestType), c.outputsLabel(), time.Since(endingAt))
 }
 
 // outputsLabel is the sorted combination of the pipeline's output kinds,

@@ -355,8 +355,10 @@ func (s *MCAPSink) Close() error {
 		logger.Debugw("mcap upload failed", err)
 		return err
 	}
+	s.conf.LockInfo()
 	s.FileInfo.Location = location
 	s.FileInfo.Size = size
+	s.conf.UnlockInfo()
 	if s.conf.Manifest != nil {
 		s.conf.Manifest.AddFile(s.StorageFilepath, location)
 	}
