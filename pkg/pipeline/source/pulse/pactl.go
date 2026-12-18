@@ -12,7 +12,13 @@ import (
 
 // SinkSampleRate is the rate of the null-sinks chrome plays into. 1e6/SinkSampleRate must be an integer:
 // the null-sink advances its timer in whole microseconds per rendered chunk, so any other rate makes it
-// consume audio faster than real time. build/*/Dockerfile set the same value as the pulse default rate.
+// consume audio faster than real time. Chrome plays at the pulse default rate, and pulse resamples into the sink.
+//
+// WARNING: pulse switches an idle sink to the rate of a stream that plays into it or records its monitor,
+// when that rate is the sink's creation rate or the daemon's alternate-sample-rate (48000 by default).
+// A switch to 48000 brings the drift back without any error, so nothing may open these sinks at 48000:
+// pulsesrc is pinned to SinkSampleRate (AudioBin.buildWebInput), and the daemon default rate set in
+// build/egress/Dockerfile and build/test/Dockerfile must not be 48000.
 const SinkSampleRate = 50000
 
 func Clients() (int, error) {

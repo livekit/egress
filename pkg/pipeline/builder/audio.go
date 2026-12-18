@@ -146,7 +146,9 @@ func (b *AudioBin) buildWebInput() error {
 		return err
 	}
 
-	// read at the sink rate so audioresample, not pulse's speex-float-1, converts to the output rate
+	// read at the sink rate so audioresample, not pulse's speex-float-1, converts to the output rate.
+	// WARNING: this pin also keeps the sink at pulse.SinkSampleRate. Without it, a 48 kHz output makes
+	// pulse switch the idle sink to 48000 and recordings drift (see pulse.SinkSampleRate).
 	pulseCaps, err := gst.NewElement("capsfilter")
 	if err != nil {
 		return errors.ErrGstPipelineError(err)

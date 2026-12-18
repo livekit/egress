@@ -145,8 +145,10 @@ COPY build/egress/entrypoint.sh /
 # hitting a max Chrome instances bottleneck
 RUN echo "rlimit-nofile = -1" >> /etc/pulse/daemon.conf
 
-# 1e6 / rate must be an integer or the null-sink timer drifts; matches pulse.SinkSampleRate in egress
-RUN printf 'default-sample-rate = 50000\nalternate-sample-rate = 50000\n' >> /etc/pulse/daemon.conf
+# chrome streams are resampled into the null-sink rate (pulse.SinkSampleRate in egress)
+# WARNING: never set default-sample-rate to 48000 here. Chrome would play at 48000, pulse would switch
+# each idle null-sink to 48000 (the alternate rate), and web egress recordings would drift.
+RUN echo "resample-method = soxr-vhq" >> /etc/pulse/daemon.conf
 
 # run
 USER egress
