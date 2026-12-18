@@ -144,7 +144,9 @@ func (h *Handler) KillEgress(ctx context.Context, req *ipc.KillEgressRequest) (*
 	}
 
 	h.controller.SendEOS(ctx, livekit.EndReasonKilled)
-	h.controller.Info.SetFailed(psrpc.NewErrorf(psrpc.PermissionDenied, "%s", req.Error))
+	h.controller.UpdateInfo(func(info *livekit.EgressInfo) {
+		info.SetFailed(psrpc.NewErrorf(psrpc.PermissionDenied, "%s", req.Error))
+	})
 
 	return &emptypb.Empty{}, nil
 }

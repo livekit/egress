@@ -154,20 +154,21 @@ func (h *Handler) Run() {
 		})
 		cancel()
 		if err != nil {
-			h.conf.Info.SetFailed(err)
-			_, _ = h.ipcServiceClient.HandlerUpdate(context.Background(), h.conf.Info)
+			h.conf.UpdateInfo(func(info *livekit.EgressInfo) { info.SetFailed(err) })
+			_, _ = h.ipcServiceClient.HandlerUpdate(context.Background(), h.conf.InfoSnapshot())
 			return
 		}
 		h.controller.SetReplayTiming(resp.StartAt, resp.DurationMs)
 	}
 
 	// start egress
-	res := h.controller.Run(ctx)
+	h.controller.Run(ctx)
 	m, err := h.GenerateMetrics(ctx)
 	if err != nil {
 		logger.Errorw("failed to generate handler metrics", err, "egressID", egressID)
 	}
 
+	res := h.controller.InfoSnapshot()
 	req := &ipc.HandlerFinishedRequest{
 		EgressId: egressID,
 		Metrics:  m,
