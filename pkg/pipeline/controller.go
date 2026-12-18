@@ -754,6 +754,7 @@ func (c *Controller) Close() {
 	}
 
 	// ensure egress ends with a final state
+	var shouldUploadManifest bool
 	switch c.Info.Status {
 	case livekit.EgressStatus_EGRESS_STARTING:
 		c.Info.SetAborted(livekit.MsgStoppedBeforeStarted)
@@ -765,8 +766,12 @@ func (c *Controller) Close() {
 		} else {
 			c.Info.SetComplete()
 		}
+		shouldUploadManifest = !duplicateIdentity
+
+	case livekit.EgressStatus_EGRESS_LIMIT_REACHED,
+		livekit.EgressStatus_EGRESS_COMPLETE:
+		shouldUploadManifest = !duplicateIdentity
 	}
-	shouldUploadManifest := !duplicateIdentity && (c.Info.Status == livekit.EgressStatus_EGRESS_LIMIT_REACHED || c.Info.Status == livekit.EgressStatus_EGRESS_COMPLETE)
 	c.mu.Unlock()
 
 	if shouldUploadManifest {
