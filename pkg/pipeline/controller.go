@@ -32,6 +32,7 @@ import (
 	"go.uber.org/zap"
 
 	"go.opentelemetry.io/otel"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
@@ -617,26 +618,33 @@ func (c *Controller) SendEOS(ctx context.Context, reason string) {
 			c.limitTimer.Stop()
 		}
 
-		c.Info.SetEndReason(reason)
 		logger.Debugw("stopping pipeline", "reason", reason)
 
-		switch c.Info.Status {
+		c.mu.Lock()
+		c.Info.SetEndReason(reason)
+		status := c.Info.Status
+		var updateInfo *livekit.EgressInfo
+		switch status {
 		case livekit.EgressStatus_EGRESS_STARTING:
 			c.Info.SetAborted(livekit.MsgStoppedBeforeStarted)
-			c.p.Stop()
-
-		case livekit.EgressStatus_EGRESS_ABORTED,
-			livekit.EgressStatus_EGRESS_FAILED:
-			c.p.Stop()
-
 		case livekit.EgressStatus_EGRESS_ACTIVE:
 			c.endingAt = time.Now()
 			c.Info.UpdateStatus(livekit.EgressStatus_EGRESS_ENDING)
-			c.sendHandlerUpdate(ctx, c.Info)
-			c.sendEOS()
-
+			updateInfo = proto.Clone(c.Info).(*livekit.EgressInfo)
 		case livekit.EgressStatus_EGRESS_ENDING:
-			c.sendHandlerUpdate(ctx, c.Info)
+			updateInfo = proto.Clone(c.Info).(*livekit.EgressInfo)
+		}
+		c.mu.Unlock()
+
+		switch status {
+		case livekit.EgressStatus_EGRESS_STARTING,
+			livekit.EgressStatus_EGRESS_ABORTED,
+			livekit.EgressStatus_EGRESS_FAILED:
+			c.p.Stop()
+
+		case livekit.EgressStatus_EGRESS_ACTIVE,
+			livekit.EgressStatus_EGRESS_ENDING:
+			c.sendHandlerUpdate(ctx, updateInfo)
 			c.sendEOS()
 
 		case livekit.EgressStatus_EGRESS_LIMIT_REACHED:
@@ -731,6 +739,10 @@ func (c *Controller) Close() {
 		c.updateEndTime()
 	}
 
+	duplicateIdentity := c.IsDuplicateIdentity()
+	endErr := c.endError()
+
+	c.mu.Lock()
 	// update status
 	if c.Info.Status == livekit.EgressStatus_EGRESS_FAILED {
 		if o := c.GetStreamConfig(); o != nil {
@@ -741,8 +753,6 @@ func (c *Controller) Close() {
 		}
 	}
 
-	duplicateIdentity := c.IsDuplicateIdentity()
-
 	// ensure egress ends with a final state
 	switch c.Info.Status {
 	case livekit.EgressStatus_EGRESS_STARTING:
@@ -750,19 +760,18 @@ func (c *Controller) Close() {
 
 	case livekit.EgressStatus_EGRESS_ACTIVE,
 		livekit.EgressStatus_EGRESS_ENDING:
-		if err := c.endError(); err != nil {
-			c.Info.SetFailed(err)
+		if endErr != nil {
+			c.Info.SetFailed(endErr)
 		} else {
 			c.Info.SetComplete()
 		}
-		fallthrough
+	}
+	shouldUploadManifest := !duplicateIdentity && (c.Info.Status == livekit.EgressStatus_EGRESS_LIMIT_REACHED || c.Info.Status == livekit.EgressStatus_EGRESS_COMPLETE)
+	c.mu.Unlock()
 
-	case livekit.EgressStatus_EGRESS_LIMIT_REACHED,
-		livekit.EgressStatus_EGRESS_COMPLETE:
-		if !duplicateIdentity {
-			// upload manifest and add location to egress info
-			c.uploadManifest()
-		}
+	if shouldUploadManifest {
+		// upload manifest and add location to egress info
+		c.uploadManifest()
 	}
 
 	if !duplicateIdentity {
@@ -776,10 +785,14 @@ func (c *Controller) Close() {
 }
 
 func (c *Controller) observeFinalization() {
-	if c.endingAt.IsZero() || c.Info.Status != livekit.EgressStatus_EGRESS_COMPLETE {
+	c.mu.Lock()
+	endingAt := c.endingAt
+	status := c.Info.Status
+	c.mu.Unlock()
+	if endingAt.IsZero() || status != livekit.EgressStatus_EGRESS_COMPLETE {
 		return
 	}
-	c.monitor.ObserveFinalization(string(c.RequestType), c.outputsLabel(), time.Since(c.endingAt))
+	c.monitor.ObserveFinalization(string(c.RequestType), c.outputsLabel(), time.Since(endingAt))
 }
 
 // outputsLabel is the sorted combination of the pipeline's output kinds,
