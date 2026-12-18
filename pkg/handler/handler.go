@@ -162,12 +162,13 @@ func (h *Handler) Run() {
 	}
 
 	// start egress
-	res := h.controller.Run(ctx)
+	h.controller.Run(ctx)
 	m, err := h.GenerateMetrics(ctx)
 	if err != nil {
 		logger.Errorw("failed to generate handler metrics", err, "egressID", egressID)
 	}
 
+	res := h.controller.InfoSnapshot()
 	req := &ipc.HandlerFinishedRequest{
 		EgressId: egressID,
 		Metrics:  m,
