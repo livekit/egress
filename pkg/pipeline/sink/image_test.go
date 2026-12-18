@@ -30,7 +30,7 @@ import (
 )
 
 func newTestImageSink(t *testing.T, capacity int) (*ImageSink, chan error) {
-	u, err := uploader.New(nil, nil, nil, nil, nil)
+	u, err := uploader.New(nil, nil, config.UploadConfig{}, nil, nil, nil)
 	require.NoError(t, err)
 
 	errCh := make(chan error, 10)

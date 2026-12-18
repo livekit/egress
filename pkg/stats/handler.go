@@ -69,7 +69,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Name:        "pipeline_uploads",
 		Help:        "Number of uploads per pipeline with type and status labels",
 		ConstLabels: constantLabels,
-	}, []string{labelType, labelStatus, labelCustomEndpoint}) // type: file, manifest, segment, liveplaylist, playlist; status: success, 4xx, 5xx, internal
+	}, []string{labelType, labelStatus, labelCustomEndpoint}) // type: file, manifest, segment, liveplaylist, playlist; status: success, 4xx, 5xx, timeout, internal
 
 	m.uploadsResponseTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace:   promNamespace,

@@ -67,7 +67,8 @@ type SegmentSink struct {
 
 	initialized           bool
 	initSegmentWritten    bool
-	initSegmentBackedUp   bool
+	initSegmentInPrimary  bool
+	initSegmentInBackup   bool
 	startTime             time.Time
 	lastUpload            time.Time
 	outputType            types.OutputType
@@ -93,7 +94,7 @@ func newSegmentSink(
 	monitor *stats.HandlerMonitor,
 	wd *watchdog.Watchdog,
 ) (*SegmentSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
+	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, conf.Upload, monitor, conf.StorageObserver, conf.Info)
 	if err != nil {
 		return nil, err
 	}
@@ -243,8 +244,8 @@ func (s *SegmentSink) initSegmentPath() string {
 }
 
 // uploadInitSegment uploads the initialization segment and records it in the manifest.
-// The local copy is kept: the uploader sends everything to backup storage once primary
-// fails, and a playlist that lands there needs the init segment beside it.
+// The local copy is kept: uploads move between primary and backup storage, and a playlist
+// that lands in either needs the init segment beside it.
 func (s *SegmentSink) uploadInitSegment() error {
 	storagePath := path.Join(s.StorageDir, s.InitSegmentFilename)
 
@@ -252,15 +253,55 @@ func (s *SegmentSink) uploadInitSegment() error {
 	if err != nil {
 		return err
 	}
+	s.recordInitSegment(storagePath, location, size, backup)
+	return nil
+}
 
+func (s *SegmentSink) recordInitSegment(storagePath, location string, size int64, backup bool) {
 	s.infoLock.Lock()
+	defer s.infoLock.Unlock()
+
 	s.SegmentsInfo.Size += size
 	if s.manifestPlaylist != nil {
 		s.manifestPlaylist.SetInitSegment(storagePath, location)
 	}
-	s.initSegmentBackedUp = backup
-	s.infoLock.Unlock()
+	if backup {
+		s.initSegmentInBackup = true
+	} else {
+		s.initSegmentInPrimary = true
+	}
+}
 
+// initSegmentPending reports whether a playlist in the given storage lacks its init segment.
+func (s *SegmentSink) initSegmentPending(backup bool) bool {
+	if s.InitSegmentFilename == "" {
+		return false
+	}
+
+	s.infoLock.Lock()
+	defer s.infoLock.Unlock()
+
+	stored := s.initSegmentInPrimary
+	if backup {
+		stored = s.initSegmentInBackup
+	}
+	return s.initSegmentWritten && !stored
+}
+
+// ensureInitSegmentIn uploads the initialization segment to the given storage if it is not there
+// yet, so that a playlist uploaded there resolves its EXT-X-MAP. The path is relative to the
+// playlist, so the two have to share a bucket.
+func (s *SegmentSink) ensureInitSegmentIn(backup bool) error {
+	if !s.initSegmentPending(backup) {
+		return nil
+	}
+
+	storagePath := path.Join(s.StorageDir, s.InitSegmentFilename)
+	location, size, err := s.UploadTo(s.initSegmentPath(), storagePath, types.OutputTypeMP4, backup)
+	if err != nil {
+		return err
+	}
+	s.recordInitSegment(storagePath, location, size, backup)
 	return nil
 }
 
@@ -385,13 +426,9 @@ func (s *SegmentSink) shouldUploadPlaylist() bool {
 }
 
 func (s *SegmentSink) uploadPlaylist() error {
-	if err := s.ensureInitSegmentInBackup(); err != nil {
-		return err
-	}
-
 	playlistLocalPath := path.Join(s.LocalDir, s.PlaylistFilename)
 	playlistStoragePath := path.Join(s.StorageDir, s.PlaylistFilename)
-	playlistLocation, _, err := s.Upload(playlistLocalPath, playlistStoragePath, s.OutputType, false)
+	playlistLocation, _, _, err := s.UploadWithPrerequisite(playlistLocalPath, playlistStoragePath, s.OutputType, s.ensureInitSegmentIn)
 	if err != nil {
 		return err
 	}
@@ -404,37 +441,15 @@ func (s *SegmentSink) uploadPlaylist() error {
 	return nil
 }
 
-// ensureInitSegmentInBackup re-uploads the initialization segment once the uploader has
-// fallen back to backup storage, so that a playlist uploaded there resolves its
-// EXT-X-MAP. The path is relative to the playlist, so the two have to share a bucket.
-// It is a no-op until the fallback happens, and once per fallback after that.
-func (s *SegmentSink) ensureInitSegmentInBackup() error {
-	if s.InitSegmentFilename == "" {
-		return nil
-	}
-
-	s.infoLock.Lock()
-	pending := s.initSegmentWritten && !s.initSegmentBackedUp && s.PrimaryFailed()
-	s.infoLock.Unlock()
-
-	if !pending {
-		return nil
-	}
-	return s.uploadInitSegment()
-}
-
 func (s *SegmentSink) uploadLivePlaylist() error {
-	if err := s.ensureInitSegmentInBackup(); err != nil {
-		return err
-	}
-
 	liveLocalPath := path.Join(s.LocalDir, s.LivePlaylistFilename)
 	liveStoragePath := path.Join(s.StorageDir, s.LivePlaylistFilename)
-	livePlaylistLocation, _, err := s.Upload(liveLocalPath, liveStoragePath, s.OutputType, false)
-	if err == nil {
-		s.SegmentsInfo.LivePlaylistLocation = livePlaylistLocation
+	livePlaylistLocation, _, _, err := s.UploadWithPrerequisite(liveLocalPath, liveStoragePath, s.OutputType, s.ensureInitSegmentIn)
+	if err != nil {
+		return err
 	}
-	return err
+	s.SegmentsInfo.LivePlaylistLocation = livePlaylistLocation
+	return nil
 }
 
 func (s *SegmentSink) UpdateStartDate(t time.Time) {
