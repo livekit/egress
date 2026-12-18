@@ -346,7 +346,7 @@ func (c *Controller) run(ctx context.Context) {
 		select {
 		case <-c.stopped.Watch():
 			c.src.Close()
-			c.updateInfo(func() { c.Info.SetAborted(livekit.MsgStartNotReceived) })
+			c.UpdateInfo(func(info *livekit.EgressInfo) { info.SetAborted(livekit.MsgStartNotReceived) })
 			return
 		case <-start:
 			// continue
@@ -361,7 +361,7 @@ func (c *Controller) run(ctx context.Context) {
 			select {
 			case <-c.stopped.Watch():
 				c.src.Close()
-				c.updateInfo(func() { c.Info.SetAborted(livekit.MsgStartNotReceived) })
+				c.UpdateInfo(func(info *livekit.EgressInfo) { info.SetAborted(livekit.MsgStartNotReceived) })
 				return
 			case <-time.After(waitDuration):
 				// continue
@@ -373,7 +373,7 @@ func (c *Controller) run(ctx context.Context) {
 		for _, s := range si {
 			if err := s.Start(); err != nil {
 				c.src.Close()
-				c.updateInfo(func() { c.Info.SetFailed(err) })
+				c.UpdateInfo(func(info *livekit.EgressInfo) { info.SetFailed(err) })
 				// nothing else stops the pipeline here, and a non-live watchEndRecording parks on stopped
 				go c.p.Stop()
 				return
@@ -394,7 +394,7 @@ func (c *Controller) run(ctx context.Context) {
 	err := c.p.Run()
 	if err != nil {
 		c.src.Close()
-		c.updateInfo(func() { c.Info.SetFailed(err) })
+		c.UpdateInfo(func(info *livekit.EgressInfo) { info.SetFailed(err) })
 		go c.p.Stop()
 		return
 	}
@@ -418,9 +418,9 @@ func (c *Controller) run(ctx context.Context) {
 			for _, s := range si {
 				if c.eosReceived.IsBroken() || s.EOSReceived() {
 					if err := s.Close(); err != nil {
-						c.updateInfo(func() {
-							if c.Info.Status != livekit.EgressStatus_EGRESS_FAILED {
-								c.Info.SetFailed(err)
+						c.UpdateInfo(func(info *livekit.EgressInfo) {
+							if info.Status != livekit.EgressStatus_EGRESS_FAILED {
+								info.SetFailed(err)
 							}
 						})
 					}
@@ -499,15 +499,15 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 }
 
 func (c *Controller) addStream(stream *config.Stream, errs *errors.ErrArray) {
-	c.updateInfo(func() {
-		c.Info.StreamResults = append(c.Info.StreamResults, stream.StreamInfo)
-		if list := c.Info.GetStream(); list != nil { //nolint:staticcheck // keep deprecated field for older clients
+	c.UpdateInfo(func(info *livekit.EgressInfo) {
+		info.StreamResults = append(info.StreamResults, stream.StreamInfo)
+		if list := info.GetStream(); list != nil { //nolint:staticcheck // keep deprecated field for older clients
 			list.Info = append(list.Info, stream.StreamInfo)
 		}
 	})
 
 	if err := c.getStreamSink().AddStream(stream); err != nil {
-		c.updateInfo(func() {
+		c.UpdateInfo(func(_ *livekit.EgressInfo) {
 			stream.StreamInfo.Status = livekit.StreamInfo_FAILED
 			stream.StreamInfo.Error = err.Error()
 			stream.UpdateEndTime(time.Now().UnixNano())
@@ -521,7 +521,7 @@ func (c *Controller) addStream(stream *config.Stream, errs *errors.ErrArray) {
 }
 
 func (c *Controller) streamFinished(ctx context.Context, stream *config.Stream) error {
-	c.updateInfo(func() {
+	c.UpdateInfo(func(_ *livekit.EgressInfo) {
 		stream.StreamInfo.Status = livekit.StreamInfo_FINISHED
 		stream.UpdateEndTime(time.Now().UnixNano())
 	})
@@ -547,7 +547,7 @@ func (c *Controller) streamFinished(ctx context.Context, stream *config.Stream) 
 }
 
 func (c *Controller) streamFailed(ctx context.Context, stream *config.Stream, streamErr error) error {
-	c.updateInfo(func() {
+	c.UpdateInfo(func(_ *livekit.EgressInfo) {
 		stream.StreamInfo.Status = livekit.StreamInfo_FAILED
 		stream.StreamInfo.Error = streamErr.Error()
 		stream.UpdateEndTime(time.Now().UnixNano())
@@ -575,7 +575,7 @@ func (c *Controller) streamFailed(ctx context.Context, stream *config.Stream, st
 
 func (c *Controller) trackStreamRetry(ctx context.Context, stream *config.Stream) {
 	now := time.Now()
-	c.updateInfo(func() {
+	c.UpdateInfo(func(_ *livekit.EgressInfo) {
 		stream.StreamInfo.LastRetryAt = now.UnixNano()
 		stream.StreamInfo.Retries++
 	})
@@ -615,7 +615,7 @@ func (c *Controller) onEOSSent() {
 
 func (c *Controller) onStorageLimitReached() {
 	c.storageLimitOnce.Do(func() {
-		c.updateInfo(func() { c.Info.SetLimitReached() })
+		c.UpdateInfo(func(info *livekit.EgressInfo) { info.SetLimitReached() })
 		c.SendEOS(context.Background(), livekit.EndReasonLimitReached)
 	})
 }
@@ -630,15 +630,15 @@ func (c *Controller) SendEOS(ctx context.Context, reason string) {
 		}
 
 		var status livekit.EgressStatus
-		c.updateInfo(func() {
-			c.Info.SetEndReason(reason)
-			status = c.Info.Status
+		c.UpdateInfo(func(info *livekit.EgressInfo) {
+			info.SetEndReason(reason)
+			status = info.Status
 			switch status {
 			case livekit.EgressStatus_EGRESS_STARTING:
-				c.Info.SetAborted(livekit.MsgStoppedBeforeStarted)
+				info.SetAborted(livekit.MsgStoppedBeforeStarted)
 			case livekit.EgressStatus_EGRESS_ACTIVE:
 				c.endingAt = time.Now()
-				c.Info.UpdateStatus(livekit.EgressStatus_EGRESS_ENDING)
+				info.UpdateStatus(livekit.EgressStatus_EGRESS_ENDING)
 			}
 		})
 		logger.Debugw("stopping pipeline", "reason", reason)
@@ -711,9 +711,9 @@ func (c *Controller) OnError(err error) {
 		c.generatePProf()
 	}
 
-	c.updateInfo(func() {
-		if c.Info.Status != livekit.EgressStatus_EGRESS_FAILED && (!c.eosSent.IsBroken() || c.FinalizationRequired) {
-			c.Info.SetFailed(err)
+	c.UpdateInfo(func(info *livekit.EgressInfo) {
+		if info.Status != livekit.EgressStatus_EGRESS_FAILED && (!c.eosSent.IsBroken() || c.FinalizationRequired) {
+			info.SetFailed(err)
 		}
 	})
 
@@ -752,8 +752,8 @@ func (c *Controller) Close() {
 
 	// ensure egress ends with a final state
 	var status livekit.EgressStatus
-	c.updateInfo(func() {
-		status = c.Info.Status
+	c.UpdateInfo(func(info *livekit.EgressInfo) {
+		status = info.Status
 		switch status {
 		case livekit.EgressStatus_EGRESS_FAILED:
 			if o := c.GetStreamConfig(); o != nil {
@@ -764,14 +764,14 @@ func (c *Controller) Close() {
 			}
 
 		case livekit.EgressStatus_EGRESS_STARTING:
-			c.Info.SetAborted(livekit.MsgStoppedBeforeStarted)
+			info.SetAborted(livekit.MsgStoppedBeforeStarted)
 
 		case livekit.EgressStatus_EGRESS_ACTIVE,
 			livekit.EgressStatus_EGRESS_ENDING:
 			if err := c.endError(); err != nil {
-				c.Info.SetFailed(err)
+				info.SetFailed(err)
 			} else {
-				c.Info.SetComplete()
+				info.SetComplete()
 			}
 		}
 	})
@@ -798,10 +798,12 @@ func (c *Controller) Close() {
 }
 
 func (c *Controller) observeFinalization() {
-	c.LockInfo()
-	endingAt := c.endingAt
-	status := c.Info.Status
-	c.UnlockInfo()
+	var endingAt time.Time
+	var status livekit.EgressStatus
+	c.UpdateInfo(func(info *livekit.EgressInfo) {
+		endingAt = c.endingAt
+		status = info.Status
+	})
 
 	if endingAt.IsZero() || status != livekit.EgressStatus_EGRESS_COMPLETE {
 		return
@@ -841,12 +843,12 @@ func (c *Controller) startSessionLimitTimer(ctx context.Context) {
 
 	if timeout > 0 {
 		c.limitTimer = time.AfterFunc(timeout, func() {
-			c.updateInfo(func() {
-				switch c.Info.Status {
+			c.UpdateInfo(func(info *livekit.EgressInfo) {
+				switch info.Status {
 				case livekit.EgressStatus_EGRESS_STARTING:
-					c.Info.SetAborted(livekit.MsgLimitReachedWithoutStart)
+					info.SetAborted(livekit.MsgLimitReachedWithoutStart)
 				case livekit.EgressStatus_EGRESS_ACTIVE:
-					c.Info.SetLimitReached()
+					info.SetLimitReached()
 				}
 			})
 
@@ -1007,42 +1009,43 @@ func (c *Controller) logOutputFileSizes(files []outputFileStat, limit int) {
 }
 
 func (c *Controller) updateStartTime(startedAt int64) {
-	c.LockInfo()
-	for egressType, o := range c.Outputs {
-		if len(o) == 0 {
-			continue
-		}
-
-		switch egressType {
-		case types.EgressTypeStream, types.EgressTypeWebsocket:
-			streamConfig := o[0].(*config.StreamConfig)
-			if streamConfig.OutputType == types.OutputTypeRTMP {
-				// rtmp has special start time handling
+	activated := false
+	c.UpdateInfo(func(info *livekit.EgressInfo) {
+		for egressType, o := range c.Outputs {
+			if len(o) == 0 {
 				continue
 			}
-			streamConfig.Streams.Range(func(_, stream any) bool {
-				stream.(*config.Stream).StreamInfo.StartedAt = startedAt
-				return true
-			})
 
-		case types.EgressTypeFile:
-			o[0].(*config.FileConfig).FileInfo.StartedAt = startedAt
+			switch egressType {
+			case types.EgressTypeStream, types.EgressTypeWebsocket:
+				streamConfig := o[0].(*config.StreamConfig)
+				if streamConfig.OutputType == types.OutputTypeRTMP {
+					// rtmp has special start time handling
+					continue
+				}
+				streamConfig.Streams.Range(func(_, stream any) bool {
+					stream.(*config.Stream).StreamInfo.StartedAt = startedAt
+					return true
+				})
 
-		case types.EgressTypeSegments:
-			o[0].(*config.SegmentConfig).SegmentsInfo.StartedAt = startedAt
+			case types.EgressTypeFile:
+				o[0].(*config.FileConfig).FileInfo.StartedAt = startedAt
 
-		case types.EgressTypeImages:
-			for _, c := range o {
-				c.(*config.ImageConfig).ImagesInfo.StartedAt = startedAt
+			case types.EgressTypeSegments:
+				o[0].(*config.SegmentConfig).SegmentsInfo.StartedAt = startedAt
+
+			case types.EgressTypeImages:
+				for _, c := range o {
+					c.(*config.ImageConfig).ImagesInfo.StartedAt = startedAt
+				}
 			}
 		}
-	}
 
-	activated := c.Info.Status == livekit.EgressStatus_EGRESS_STARTING
-	if activated {
-		c.Info.UpdateStatus(livekit.EgressStatus_EGRESS_ACTIVE)
-	}
-	c.UnlockInfo()
+		activated = info.Status == livekit.EgressStatus_EGRESS_STARTING
+		if activated {
+			info.UpdateStatus(livekit.EgressStatus_EGRESS_ACTIVE)
+		}
+	})
 
 	if activated {
 		c.sendHandlerUpdate(context.Background())
@@ -1056,7 +1059,7 @@ func (c *Controller) updateStreamStartTime(streamID string) {
 	}
 
 	started := false
-	c.updateInfo(func() {
+	c.UpdateInfo(func(_ *livekit.EgressInfo) {
 		o.Streams.Range(func(_, s any) bool {
 			if stream := s.(*config.Stream); stream.StreamID == streamID && stream.StreamInfo.StartedAt == 0 {
 				logger.Debugw("stream started", "url", stream.RedactedUrl)
@@ -1075,8 +1078,8 @@ func (c *Controller) updateStreamStartTime(streamID string) {
 
 func (c *Controller) streamUpdated(ctx context.Context) {
 	skipUpdate := false
-	c.updateInfo(func() {
-		c.Info.UpdatedAt = time.Now().UnixNano()
+	c.UpdateInfo(func(info *livekit.EgressInfo) {
+		info.UpdatedAt = time.Now().UnixNano()
 
 		if o := c.GetStreamConfig(); o != nil {
 			// when adding streams, wait until they've all either started or failed before sending the update
@@ -1095,13 +1098,6 @@ func (c *Controller) streamUpdated(ctx context.Context) {
 	}
 
 	c.sendHandlerUpdate(ctx)
-}
-
-// updateInfo runs fn while holding the Info lock. fn must not block on IPC, GStreamer or uploads.
-func (c *Controller) updateInfo(fn func()) {
-	c.LockInfo()
-	defer c.UnlockInfo()
-	fn()
 }
 
 // sendHandlerUpdate forwards a snapshot of the current egress state to the service.
@@ -1138,54 +1134,53 @@ func (c *Controller) endError() error {
 }
 
 func (c *Controller) updateEndTime() {
-	c.LockInfo()
-	defer c.UnlockInfo()
-
-	endedAt := c.src.GetEndedAt()
-	if c.pipelineEndedAt > endedAt {
-		endedAt = c.pipelineEndedAt
-	}
-
-	for egressType, o := range c.Outputs {
-		if len(o) == 0 {
-			continue
+	c.UpdateInfo(func(_ *livekit.EgressInfo) {
+		endedAt := c.src.GetEndedAt()
+		if c.pipelineEndedAt > endedAt {
+			endedAt = c.pipelineEndedAt
 		}
-		switch egressType {
-		case types.EgressTypeStream, types.EgressTypeWebsocket:
-			streamConfig := o[0].(*config.StreamConfig)
-			streamConfig.Streams.Range(func(_, s any) bool {
-				stream := s.(*config.Stream)
-				stream.StreamInfo.Status = livekit.StreamInfo_FINISHED
-				stream.UpdateEndTime(endedAt)
-				return true
-			})
 
-		case types.EgressTypeFile:
-			fileInfo := o[0].(*config.FileConfig).FileInfo
-			if fileInfo.StartedAt == 0 {
-				fileInfo.StartedAt = endedAt
+		for egressType, o := range c.Outputs {
+			if len(o) == 0 {
+				continue
 			}
-			fileInfo.EndedAt = endedAt
-			fileInfo.Duration = endedAt - fileInfo.StartedAt
+			switch egressType {
+			case types.EgressTypeStream, types.EgressTypeWebsocket:
+				streamConfig := o[0].(*config.StreamConfig)
+				streamConfig.Streams.Range(func(_, s any) bool {
+					stream := s.(*config.Stream)
+					stream.StreamInfo.Status = livekit.StreamInfo_FINISHED
+					stream.UpdateEndTime(endedAt)
+					return true
+				})
 
-		case types.EgressTypeSegments:
-			segmentsInfo := o[0].(*config.SegmentConfig).SegmentsInfo
-			if segmentsInfo.StartedAt == 0 {
-				segmentsInfo.StartedAt = endedAt
-			}
-			segmentsInfo.EndedAt = endedAt
-			segmentsInfo.Duration = endedAt - segmentsInfo.StartedAt
-
-		case types.EgressTypeImages:
-			for _, c := range o {
-				imageInfo := c.(*config.ImageConfig).ImagesInfo
-				if imageInfo.StartedAt == 0 {
-					imageInfo.StartedAt = endedAt
+			case types.EgressTypeFile:
+				fileInfo := o[0].(*config.FileConfig).FileInfo
+				if fileInfo.StartedAt == 0 {
+					fileInfo.StartedAt = endedAt
 				}
-				imageInfo.EndedAt = endedAt
+				fileInfo.EndedAt = endedAt
+				fileInfo.Duration = endedAt - fileInfo.StartedAt
+
+			case types.EgressTypeSegments:
+				segmentsInfo := o[0].(*config.SegmentConfig).SegmentsInfo
+				if segmentsInfo.StartedAt == 0 {
+					segmentsInfo.StartedAt = endedAt
+				}
+				segmentsInfo.EndedAt = endedAt
+				segmentsInfo.Duration = endedAt - segmentsInfo.StartedAt
+
+			case types.EgressTypeImages:
+				for _, c := range o {
+					imageInfo := c.(*config.ImageConfig).ImagesInfo
+					if imageInfo.StartedAt == 0 {
+						imageInfo.StartedAt = endedAt
+					}
+					imageInfo.EndedAt = endedAt
+				}
 			}
 		}
-	}
+	})
 }
 
 // uploadManifest happens last, after all sinks have finished
@@ -1228,7 +1223,7 @@ func (c *Controller) uploadManifest() {
 			}
 
 			if !infoUpdated && uploaded {
-				c.updateInfo(func() { c.Info.ManifestLocation = location })
+				c.UpdateInfo(func(info *livekit.EgressInfo) { info.ManifestLocation = location })
 				infoUpdated = true
 			}
 		}

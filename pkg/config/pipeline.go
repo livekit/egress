@@ -1183,10 +1183,13 @@ func replaceAndClean(s string, replacements map[string]string) string {
 	return clean(s)
 }
 
-// LockInfo guards Info and the nested result messages it references. Hold it for every write and
-// release it before any IPC, GStreamer or upload call.
-func (p *PipelineConfig) LockInfo()   { p.infoMu.Lock() }
-func (p *PipelineConfig) UnlockInfo() { p.infoMu.Unlock() }
+// UpdateInfo runs fn with exclusive access to Info and the nested result messages it references.
+// fn must not block on IPC, GStreamer or uploads.
+func (p *PipelineConfig) UpdateInfo(fn func(info *livekit.EgressInfo)) {
+	p.infoMu.Lock()
+	defer p.infoMu.Unlock()
+	fn(p.Info)
+}
 
 // InfoSnapshot returns a copy of Info that is safe to read and marshal from any goroutine.
 func (p *PipelineConfig) InfoSnapshot() *livekit.EgressInfo {

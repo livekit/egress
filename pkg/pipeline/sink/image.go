@@ -126,9 +126,7 @@ func (s *ImageSink) Start() error {
 }
 
 func (s *ImageSink) handleNewImage(update *imageUpdate) error {
-	s.conf.LockInfo()
-	s.ImagesInfo.ImageCount++
-	s.conf.UnlockInfo()
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) { s.ImagesInfo.ImageCount++ })
 
 	filename := update.filename
 	ts := s.getImageTime(update.timestamp)

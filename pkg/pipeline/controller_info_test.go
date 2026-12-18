@@ -37,7 +37,7 @@ func TestInfoSnapshotUnderConcurrentWrites(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					c.updateInfo(func() { fn(i) })
+					c.UpdateInfo(func(_ *livekit.EgressInfo) { fn(i) })
 				}
 			}
 		}()

@@ -25,6 +25,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
+	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 )
 
@@ -91,10 +92,10 @@ func (s *FileSink) Close() error {
 		return err
 	}
 
-	s.conf.LockInfo()
-	s.FileInfo.Location = location
-	s.FileInfo.Size = size
-	s.conf.UnlockInfo()
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) {
+		s.FileInfo.Location = location
+		s.FileInfo.Size = size
+	})
 	logger.Debugw("file upload completed",
 		"bytes", size,
 		"duration", time.Since(start))

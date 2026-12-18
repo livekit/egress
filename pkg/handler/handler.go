@@ -154,9 +154,7 @@ func (h *Handler) Run() {
 		})
 		cancel()
 		if err != nil {
-			h.conf.LockInfo()
-			h.conf.Info.SetFailed(err)
-			h.conf.UnlockInfo()
+			h.conf.UpdateInfo(func(info *livekit.EgressInfo) { info.SetFailed(err) })
 			_, _ = h.ipcServiceClient.HandlerUpdate(context.Background(), h.conf.InfoSnapshot())
 			return
 		}

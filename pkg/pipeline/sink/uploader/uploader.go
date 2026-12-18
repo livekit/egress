@@ -27,6 +27,7 @@ import (
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
+	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/observability/storageobs"
 	"github.com/livekit/psrpc"
@@ -183,9 +184,7 @@ func (u *Uploader) UploadWithDestination(
 		location, size, backupErr := u.upload(localFilepath, storageFilepath, outputType, false)
 		if backupErr == nil {
 			if u.conf != nil {
-				u.conf.LockInfo()
-				u.conf.Info.SetBackupUsed()
-				u.conf.UnlockInfo()
+				u.conf.UpdateInfo(func(info *livekit.EgressInfo) { info.SetBackupUsed() })
 			}
 			if u.monitor != nil {
 				u.monitor.IncBackupStorageWrites(string(outputType))
