@@ -32,7 +32,6 @@ import (
 	"go.uber.org/zap"
 
 	"go.opentelemetry.io/otel"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
@@ -416,8 +415,12 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 		for _, si := range c.sinks {
 			for _, s := range si {
 				if c.eosReceived.IsBroken() || s.EOSReceived() {
-					if err := s.Close(); err != nil && c.Info.Status != livekit.EgressStatus_EGRESS_FAILED {
-						c.Info.SetFailed(err)
+					if err := s.Close(); err != nil {
+						c.mu.Lock()
+						if c.Info.Status != livekit.EgressStatus_EGRESS_FAILED {
+							c.Info.SetFailed(err)
+						}
+						c.mu.Unlock()
 					}
 				}
 			}
@@ -630,9 +633,9 @@ func (c *Controller) SendEOS(ctx context.Context, reason string) {
 		case livekit.EgressStatus_EGRESS_ACTIVE:
 			c.endingAt = time.Now()
 			c.Info.UpdateStatus(livekit.EgressStatus_EGRESS_ENDING)
-			updateInfo = proto.Clone(c.Info).(*livekit.EgressInfo)
+			updateInfo = c.cloneStatusInfo()
 		case livekit.EgressStatus_EGRESS_ENDING:
-			updateInfo = proto.Clone(c.Info).(*livekit.EgressInfo)
+			updateInfo = c.cloneStatusInfo()
 		}
 		c.mu.Unlock()
 
@@ -754,7 +757,6 @@ func (c *Controller) Close() {
 	}
 
 	// ensure egress ends with a final state
-	var shouldUploadManifest bool
 	switch c.Info.Status {
 	case livekit.EgressStatus_EGRESS_STARTING:
 		c.Info.SetAborted(livekit.MsgStoppedBeforeStarted)
@@ -766,12 +768,8 @@ func (c *Controller) Close() {
 		} else {
 			c.Info.SetComplete()
 		}
-		shouldUploadManifest = !duplicateIdentity
-
-	case livekit.EgressStatus_EGRESS_LIMIT_REACHED,
-		livekit.EgressStatus_EGRESS_COMPLETE:
-		shouldUploadManifest = !duplicateIdentity
 	}
+	shouldUploadManifest := !duplicateIdentity && (c.Info.Status == livekit.EgressStatus_EGRESS_LIMIT_REACHED || c.Info.Status == livekit.EgressStatus_EGRESS_COMPLETE)
 	c.mu.Unlock()
 
 	if shouldUploadManifest {
@@ -786,6 +784,23 @@ func (c *Controller) Close() {
 		// upload debug files
 		c.uploadDebugFiles()
 		c.observeFinalization()
+	}
+}
+
+func (c *Controller) cloneStatusInfo() *livekit.EgressInfo {
+	return &livekit.EgressInfo{
+		EgressId:          c.Info.EgressId,
+		RoomId:            c.Info.RoomId,
+		RoomName:          c.Info.RoomName,
+		Status:            c.Info.Status,
+		StartedAt:         c.Info.StartedAt,
+		EndedAt:           c.Info.EndedAt,
+		UpdatedAt:         c.Info.UpdatedAt,
+		Error:             c.Info.Error,
+		ErrorCode:         c.Info.ErrorCode,
+		Details:           c.Info.Details,
+		SourceType:        c.Info.SourceType,
+		BackupStorageUsed: c.Info.BackupStorageUsed,
 	}
 }
 
