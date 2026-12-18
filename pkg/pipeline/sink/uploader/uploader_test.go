@@ -231,7 +231,7 @@ func TestBackupUploadErrorIsNotDestinationError(t *testing.T) {
 	backup := s3Config(newStatusServer(http.StatusInternalServerError).URL)
 
 	t.Run("primary and backup fail", func(t *testing.T) {
-		u, err := New(primary, backup, nil, nil, &livekit.EgressInfo{})
+		u, err := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 		require.NoError(t, err)
 
 		_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
@@ -240,7 +240,7 @@ func TestBackupUploadErrorIsNotDestinationError(t *testing.T) {
 	})
 
 	t.Run("backup fails after primary failover", func(t *testing.T) {
-		u, err := New(primary, backup, nil, nil, &livekit.EgressInfo{})
+		u, err := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 		require.NoError(t, err)
 		u.primaryFailed.Store(true)
 
@@ -330,7 +330,7 @@ func TestStorageFailureErrorCode(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			u, err := New(tc.primary, tc.backup, nil, nil, &livekit.EgressInfo{})
+			u, err := New(tc.primary, tc.backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 			if err == nil {
 				u.primaryFailed.Store(tc.primaryFailed)
 				_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
@@ -365,7 +365,7 @@ func TestUploadToBlockedRequestStorage(t *testing.T) {
 			MaxRetries:            5,
 			BlockPrivateAddresses: true,
 		},
-	}, nil, nil, nil, &livekit.EgressInfo{})
+	}, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 	require.NoError(t, err)
 
 	start := time.Now()
