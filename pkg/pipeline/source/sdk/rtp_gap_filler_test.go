@@ -195,7 +195,8 @@ func TestRTPGapFillerFillsARunOfRejectedPackets(t *testing.T) {
 		frames += int(push.pkt.Payload[1])
 	}
 	require.Equal(t, 30, frames)
-	require.Equal(t, uint16(41), p.SequenceNumber, "the rejected packets' numbers are reused")
+	require.Len(t, pushes, 10)
+	require.Equal(t, uint16(21), p.SequenceNumber, "the packet follows the concealment, leaving no sequence gap")
 }
 
 func TestOpusConcealTOC(t *testing.T) {
@@ -323,6 +324,48 @@ func TestRTPGapFillerReusesLostPacketsSequenceNumbers(t *testing.T) {
 	require.Equal(t, uint16(46), pushes[34].pkt.SequenceNumber)
 	require.Equal(t, uint16(47), p5.SequenceNumber)
 	require.Equal(t, uint16(32), f.seqOffset)
+}
+
+func TestRTPGapFillerClosesSequenceGapLeftByPackedConcealment(t *testing.T) {
+	f := newRTPGapFiller(48000, opusGapCodec)
+	var pushes []pushedPacket
+
+	p1 := opusPacket(10, 0, toc20ms)
+	require.NoError(t, fillPaused(f, p1, collectPushes(&pushes)))
+	f.Advance(p1, 0)
+
+	// packets 11-13 are lost: one synthetic packet of three frames takes number 11, and the
+	// real packet moves down to 12 so the sequence stays contiguous
+	p5 := opusPacket(14, 4*960, toc20ms)
+	require.NoError(t, fillPaused(f, p5, collectPushes(&pushes)))
+	require.Len(t, pushes, 1)
+	require.Equal(t, uint16(11), pushes[0].pkt.SequenceNumber)
+	require.Equal(t, byte(3), pushes[0].pkt.Payload[1])
+	require.Equal(t, uint16(12), p5.SequenceNumber)
+	f.Advance(p5, 80*time.Millisecond)
+
+	// the shift persists for the packets after it
+	p6 := opusPacket(15, 5*960, toc20ms)
+	require.NoError(t, fillPaused(f, p6, collectPushes(&pushes)))
+	require.Len(t, pushes, 1)
+	require.Equal(t, uint16(13), p6.SequenceNumber)
+}
+
+func TestRTPGapFillerKeepsSequenceGapWhenRemainderCannotBeConcealed(t *testing.T) {
+	f := newRTPGapFiller(48000, opusGapCodec)
+	var pushes []pushedPacket
+
+	p1 := opusPacket(10, 0, toc20ms)
+	require.NoError(t, fillPaused(f, p1, collectPushes(&pushes)))
+	f.Advance(p1, 0)
+
+	// three 5ms packets lost after a 20ms one: no Opus frame lasts 15ms, so nothing is
+	// concealed and the gap must stay visible to the depayloader
+	p5 := opusPacket(14, 960+3*240, toc20ms)
+	require.NoError(t, fillPaused(f, p5, collectPushes(&pushes)))
+	require.Empty(t, pushes)
+	require.Equal(t, uint16(14), p5.SequenceNumber)
+	require.False(t, f.Bridged())
 }
 
 func TestRTPGapFillerFollowsTheLastPacketsFrameSize(t *testing.T) {
