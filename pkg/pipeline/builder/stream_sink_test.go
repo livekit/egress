@@ -15,7 +15,9 @@
 package builder
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -40,4 +42,25 @@ func TestSRTSinkConnectsToDialUrl(t *testing.T) {
 	uri, err := ss.sink.GetProperty("uri")
 	require.NoError(t, err)
 	require.Equal(t, "srt://203.0.113.5:9000?streamid=abc", uri)
+}
+
+// A stream whose first error comes before it has delivered anything, as with a bad URL or key, is not reset and
+// is never delivery-stalled: it is a failed start.
+func TestFirstErrorIsNotADeliveryStall(t *testing.T) {
+	initGStreamer(t)
+
+	p, err := gstreamer.NewPipeline("rtmp_bad_url", 0, true, &gstreamer.Callbacks{})
+	require.NoError(t, err)
+	sb := &StreamBin{Bin: p.NewBin("stream"), OutputType: types.OutputTypeRTMP}
+
+	ss, err := sb.BuildStream(&config.Stream{ParsedUrl: "rtmp://ingest.example.com/live/wrong-key"}, 30)
+	require.NoError(t, err)
+
+	reset, err := ss.Reset(errors.New("could not connect"))
+	require.NoError(t, err)
+	require.False(t, reset)
+
+	since, reason := ss.DeliveryStalled(time.Now().Add(time.Hour))
+	require.True(t, since.IsZero())
+	require.Empty(t, reason)
 }
