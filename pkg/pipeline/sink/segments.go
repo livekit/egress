@@ -131,7 +131,7 @@ func newSegmentSink(
 	if err != nil {
 		return nil, err
 	}
-	watchInput(wd, segmentBin, types.EgressTypeSegments, string(o.SegmentOutputType))
+	watch := watchInput(wd, segmentBin, types.EgressTypeSegments, string(o.SegmentOutputType))
 	if err = p.AddSinkBin(segmentBin); err != nil {
 		return nil, err
 	}
@@ -152,6 +152,8 @@ func newSegmentSink(
 		closedSegments:        make(chan SegmentUpdate, maxPendingUploads),
 		playlistUpdates:       make(chan SegmentUpdate, maxPendingUploads),
 	}
+
+	watch.WatchDelivery(segmentSink.deliveryStalled)
 
 	if conf.Manifest != nil {
 		segmentSink.manifestPlaylist = conf.Manifest.AddPlaylist()
