@@ -17,8 +17,13 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,8 +38,19 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/source"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
+	"github.com/livekit/protocol/logger"
 	"github.com/livekit/protocol/rpc"
+	"github.com/livekit/protocol/utils"
 )
+
+// The controller needs the zap logger, and setting it between tests races with goroutines that still log.
+func TestMain(m *testing.M) {
+	conf := &config.BaseConfig{Logging: &logger.Config{Level: "info"}}
+	if err := conf.InitLogger("egress"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
 
 type nopIPCClient struct{}
 
@@ -181,6 +197,137 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	require.Equal(t, 1.0, after.attached-before.attached)
 	require.Equal(t, 1.0, after.detached-before.detached)
 	require.Zero(t, after.stalls-before.stalls)
+}
+
+func newFileController(t *testing.T, output *livekit.EncodedFileOutput, src source.Source) *Controller {
+	t.Helper()
+
+	conf := &config.PipelineConfig{
+		// handler metrics are registered per node ID in the default registry
+		BaseConfig: config.BaseConfig{NodeID: utils.NewGuid("NE_"), TemplateBase: "http://localhost"},
+		TmpDir:     t.TempDir(),
+		Outputs:    make(map[types.EgressType][]config.OutputConfig),
+		Live:       true,
+	}
+	require.NoError(t, conf.Update(context.Background(), &rpc.StartEgressRequest{
+		EgressId: "EG_storageSetupTest",
+		Token:    "token",
+		WsUrl:    "wss://test",
+		Request: &rpc.StartEgressRequest_RoomComposite{
+			RoomComposite: &livekit.RoomCompositeEgressRequest{
+				RoomName:    "storage-setup-test",
+				AudioOnly:   true,
+				FileOutputs: []*livekit.EncodedFileOutput{output},
+			},
+		},
+	}))
+
+	c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
+		return src, nil
+	})
+	require.NoError(t, err)
+	return c
+}
+
+func requireRunResult(t *testing.T, infoCh <-chan *livekit.EgressInfo) *livekit.EgressInfo {
+	t.Helper()
+
+	select {
+	case info := <-infoCh:
+		return info
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return")
+		return nil
+	}
+}
+
+// The pipeline plays while the bucket region lookup is pending, and the upload waits for the lookup.
+func TestSlowStorageSetupDoesNotDelayPlaying(t *testing.T) {
+	var lookups, uploads atomic.Int32
+	lookupAllowed := make(chan struct{})
+	allowLookup := sync.OnceFunc(func() { close(lookupAllowed) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("location") {
+			lookups.Add(1)
+			<-lookupAllowed
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Method == http.MethodPut {
+			uploads.Add(1)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(allowLookup)
+
+	// an endpoint in the request would skip the lookup
+	t.Setenv("AWS_ENDPOINT_URL_S3", server.URL)
+	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
+
+	c := newFileController(t, &livekit.EncodedFileOutput{
+		Filepath:        "out.ogg",
+		DisableManifest: true,
+		Output: &livekit.EncodedFileOutput_S3{S3: &livekit.S3Upload{
+			AccessKey: "test",
+			Secret:    "test",
+			Bucket:    "test-bucket",
+		}},
+	}, &staticSource{startedAt: time.Now().UnixNano()})
+
+	infoCh := make(chan *livekit.EgressInfo, 1)
+	go func() { infoCh <- c.Run(context.Background()) }()
+
+	select {
+	case <-c.playing.Watch():
+	case <-time.After(10 * time.Second):
+		t.Fatal("pipeline did not reach PLAYING")
+	}
+
+	time.Sleep(500 * time.Millisecond)
+	c.SendEOS(context.Background(), "test end")
+	select {
+	case <-c.eosReceived.Watch():
+	case <-time.After(10 * time.Second):
+		t.Fatal("EOS not received")
+	}
+	require.EqualValues(t, 1, lookups.Load())
+	require.Zero(t, uploads.Load())
+
+	allowLookup()
+	info := requireRunResult(t, infoCh)
+	require.Equal(t, livekit.EgressStatus_EGRESS_COMPLETE, info.Status, "error: %s", info.Error)
+	require.EqualValues(t, 1, uploads.Load())
+}
+
+type waitingSource struct {
+	staticSource
+	start chan struct{}
+}
+
+func (s *waitingSource) StartRecording() <-chan struct{} { return s.start }
+
+// A storage setup failure ends an egress that is still waiting for its first track, as failed.
+func TestStorageSetupFailureBeforeStart(t *testing.T) {
+	c := newFileController(t, &livekit.EncodedFileOutput{
+		Filepath: "out.ogg",
+		Output: &livekit.EncodedFileOutput_Gcp{Gcp: &livekit.GCPUpload{
+			// credentials with no type are rejected without touching the network
+			Credentials: "{}",
+			Bucket:      "test-bucket",
+		}},
+	}, &waitingSource{start: make(chan struct{})})
+
+	infoCh := make(chan *livekit.EgressInfo, 1)
+	go func() { infoCh <- c.Run(context.Background()) }()
+
+	info := requireRunResult(t, infoCh)
+	require.Equal(t, livekit.EgressStatus_EGRESS_FAILED, info.Status)
+	require.Contains(t, info.Error, "GCP storage setup failed")
+	require.EqualValues(t, http.StatusBadRequest, info.ErrorCode)
 }
 
 type destinationCounts struct {

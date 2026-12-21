@@ -337,15 +337,15 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 	// close when room ends
 	go c.watchEndRecording(ctx)
 
+	c.watchStorageSetup()
+
 	// wait until room is ready
 	start := c.src.StartRecording()
 	if start != nil {
 		logger.Debugw("waiting for start signal")
 		select {
 		case <-c.stopped.Watch():
-			c.src.Close()
-			c.Info.SetAborted(livekit.MsgStartNotReceived)
-			return c.Info
+			return c.stoppedBeforeStart()
 		case <-start:
 			// continue
 		}
@@ -358,9 +358,7 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 			logger.Debugw("waiting for replay start time", "waitDuration", waitDuration)
 			select {
 			case <-c.stopped.Watch():
-				c.src.Close()
-				c.Info.SetAborted(livekit.MsgStartNotReceived)
-				return c.Info
+				return c.stoppedBeforeStart()
 			case <-time.After(waitDuration):
 				// continue
 			}
@@ -423,6 +421,28 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 		}
 	}
 
+	return c.Info
+}
+
+// watchStorageSetup fails the egress as soon as an output's storage setup does. Once EOS is sent, uploads report it.
+func (c *Controller) watchStorageSetup() {
+	for _, si := range c.sinks {
+		for _, s := range si {
+			go func() {
+				if err := s.WaitForStorage(); err != nil && !c.eosSent.IsBroken() {
+					c.OnError(err)
+				}
+			}()
+		}
+	}
+}
+
+// stoppedBeforeStart aborts the egress, unless a failure is what stopped it.
+func (c *Controller) stoppedBeforeStart() *livekit.EgressInfo {
+	c.src.Close()
+	if c.Info.Status != livekit.EgressStatus_EGRESS_FAILED {
+		c.Info.SetAborted(livekit.MsgStartNotReceived)
+	}
 	return c.Info
 }
 

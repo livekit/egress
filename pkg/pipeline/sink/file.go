@@ -43,10 +43,7 @@ func newFileSink(
 	monitor *stats.HandlerMonitor,
 	wd *watchdog.Watchdog,
 ) (*FileSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
-	if err != nil {
-		return nil, err
-	}
+	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
 
 	fileBin, err := builder.BuildFileBin(p, conf)
 	if err != nil {

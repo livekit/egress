@@ -71,10 +71,7 @@ func newImageSink(
 	monitor *stats.HandlerMonitor,
 	wd *watchdog.Watchdog,
 ) (*ImageSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
-	if err != nil {
-		return nil, err
-	}
+	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
 
 	watch := wd.Attach(types.EgressTypeImages, string(o.OutputType))
 	imageBin, err := builder.BuildImageBin(o, p, conf, watch.Input)

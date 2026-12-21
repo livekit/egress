@@ -30,8 +30,7 @@ import (
 )
 
 func newTestImageSink(t *testing.T, capacity int) (*ImageSink, chan error) {
-	u, err := uploader.New(nil, nil, nil, nil, nil)
-	require.NoError(t, err)
+	u := uploader.New(nil, nil, nil, nil, nil)
 
 	errCh := make(chan error, 10)
 	callbacks := &gstreamer.Callbacks{}

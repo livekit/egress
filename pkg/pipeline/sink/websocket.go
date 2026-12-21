@@ -277,6 +277,8 @@ func (s *WebsocketSink) UploadManifest(_ string) (string, bool, error) {
 
 func (s *WebsocketSink) DisableUploads() {}
 
+func (s *WebsocketSink) WaitForStorage() error { return nil }
+
 func (s *WebsocketSink) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

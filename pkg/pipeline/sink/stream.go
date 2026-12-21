@@ -192,6 +192,8 @@ func (s *StreamSink) UploadManifest(_ string) (string, bool, error) {
 
 func (s *StreamSink) DisableUploads() {}
 
+func (s *StreamSink) WaitForStorage() error { return nil }
+
 func (s *StreamSink) stopMonitors() {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
