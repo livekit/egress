@@ -123,6 +123,32 @@ func TestHandlerMonitor_ExportsProductionWatchdog(t *testing.T) {
 
 // The delivery stall pair, histogram and downtime carry type and output_kind
 // like the production ones, so stream and segment downtime stay apart.
+func TestHandlerCounterPairs_NameExportedCounters(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := newHandlerMonitor("node", "cluster", reg)
+
+	m.DestinationAttached("track", "file")
+	m.DestinationDetached("track", "file")
+	m.ProductionStallStarted("track", "file")
+	m.ProductionStallEnded("track", "file", time.Second)
+	m.DeliveryStallStarted("track", "file")
+	m.DeliveryStallEnded("track", "file", time.Second)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	labels := map[string]map[string]string{}
+	for _, f := range families {
+		if f.GetType() == dto.MetricType_COUNTER {
+			labels[f.GetName()] = labelMap(f.Metric[0])
+		}
+	}
+	for _, pair := range HandlerCounterPairs {
+		require.Contains(t, labels, pair.Starts)
+		require.Contains(t, labels, pair.Ends)
+		require.Equal(t, labels[pair.Starts], labels[pair.Ends])
+	}
+}
+
 func TestHandlerMonitor_ExportsDeliveryWatchdog(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := newHandlerMonitor("node", "cluster", reg)

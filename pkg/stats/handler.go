@@ -41,6 +41,18 @@ func FilterHandlerFamilies(in []*dto.MetricFamily) []*dto.MetricFamily {
 	return out
 }
 
+// CounterPair names a counter of starts and the counter of their ends; the difference is the number open now.
+type CounterPair struct {
+	Starts, Ends string
+}
+
+// HandlerCounterPairs lists the pairs a handler exports.
+var HandlerCounterPairs = []CounterPair{
+	{HandlerMetricPrefix + "destinations_attached_total", HandlerMetricPrefix + "destinations_detached_total"},
+	{HandlerMetricPrefix + "production_stalls_total", HandlerMetricPrefix + "production_stall_ends_total"},
+	{HandlerMetricPrefix + "delivery_stalls_total", HandlerMetricPrefix + "delivery_stall_ends_total"},
+}
+
 type HandlerMonitor struct {
 	uploadsCounter       *prometheus.CounterVec
 	uploadsResponseTime  *prometheus.HistogramVec
