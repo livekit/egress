@@ -75,7 +75,7 @@ type SegmentSink struct {
 
 	initialized           bool
 	initSegmentWritten    bool
-	initSegmentBackedUp   bool
+	initSegmentBackedUp   atomic.Bool
 	startTime             time.Time
 	lastUpload            time.Time
 	outputType            types.OutputType
@@ -277,8 +277,8 @@ func (s *SegmentSink) uploadInitSegment() error {
 		if s.manifestPlaylist != nil {
 			s.manifestPlaylist.SetInitSegment(storagePath, location)
 		}
-		s.initSegmentBackedUp = backup
 	})
+	s.initSegmentBackedUp.Store(backup)
 
 	return nil
 }
@@ -432,11 +432,7 @@ func (s *SegmentSink) ensureInitSegmentInBackup() error {
 		return nil
 	}
 
-	var pending bool
-	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) {
-		pending = s.initSegmentWritten && !s.initSegmentBackedUp && s.PrimaryFailed()
-	})
-
+	pending := s.initSegmentWritten && !s.initSegmentBackedUp.Load() && s.PrimaryFailed()
 	if !pending {
 		return nil
 	}
@@ -455,6 +451,7 @@ func (s *SegmentSink) uploadLivePlaylist() error {
 		return err
 	}
 
+	// SegmentsInfo is the message Info.SegmentResults points at
 	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) { s.SegmentsInfo.LivePlaylistLocation = livePlaylistLocation })
 	if !backup {
 		s.lastLivePlaylistUpload.Store(time.Now())
