@@ -36,6 +36,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
+	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 )
 
@@ -70,12 +71,11 @@ type SegmentSink struct {
 	livePlaylist m3u8.PlaylistWriter
 
 	segmentLock  deadlock.Mutex
-	infoLock     deadlock.Mutex
 	playlistLock deadlock.Mutex
 
 	initialized           bool
 	initSegmentWritten    bool
-	initSegmentBackedUp   bool
+	initSegmentBackedUp   atomic.Bool
 	startTime             time.Time
 	lastUpload            time.Time
 	outputType            types.OutputType
@@ -107,7 +107,7 @@ func newSegmentSink(
 	monitor *stats.HandlerMonitor,
 	wd *watchdog.Watchdog,
 ) (*SegmentSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
+	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
 	if err != nil {
 		return nil, err
 	}
@@ -227,13 +227,13 @@ func (s *SegmentSink) handleClosedSegment(update SegmentUpdate) {
 		}
 
 		// lock segment info updates
-		s.infoLock.Lock()
-		s.SegmentsInfo.SegmentCount++
-		s.SegmentsInfo.Size += size
-		if s.manifestPlaylist != nil {
-			s.manifestPlaylist.AddSegment(segmentStoragePath, location)
-		}
-		s.infoLock.Unlock()
+		s.conf.UpdateInfo(func(_ *livekit.EgressInfo) {
+			s.SegmentsInfo.SegmentCount++
+			s.SegmentsInfo.Size += size
+			if s.manifestPlaylist != nil {
+				s.manifestPlaylist.AddSegment(segmentStoragePath, location)
+			}
+		})
 	}()
 }
 
@@ -272,13 +272,13 @@ func (s *SegmentSink) uploadInitSegment() error {
 		return err
 	}
 
-	s.infoLock.Lock()
-	s.SegmentsInfo.Size += size
-	if s.manifestPlaylist != nil {
-		s.manifestPlaylist.SetInitSegment(storagePath, location)
-	}
-	s.initSegmentBackedUp = backup
-	s.infoLock.Unlock()
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) {
+		s.SegmentsInfo.Size += size
+		if s.manifestPlaylist != nil {
+			s.manifestPlaylist.SetInitSegment(storagePath, location)
+		}
+	})
+	s.initSegmentBackedUp.Store(backup)
 
 	return nil
 }
@@ -416,7 +416,7 @@ func (s *SegmentSink) uploadPlaylist() error {
 	}
 
 	s.lastUpload = time.Now()
-	s.SegmentsInfo.PlaylistLocation = playlistLocation
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) { s.SegmentsInfo.PlaylistLocation = playlistLocation })
 	if s.manifestPlaylist != nil {
 		s.manifestPlaylist.Location = playlistLocation
 	}
@@ -432,10 +432,7 @@ func (s *SegmentSink) ensureInitSegmentInBackup() error {
 		return nil
 	}
 
-	s.infoLock.Lock()
-	pending := s.initSegmentWritten && !s.initSegmentBackedUp && s.PrimaryFailed()
-	s.infoLock.Unlock()
-
+	pending := s.initSegmentWritten && !s.initSegmentBackedUp.Load() && s.PrimaryFailed()
 	if !pending {
 		return nil
 	}
@@ -454,7 +451,8 @@ func (s *SegmentSink) uploadLivePlaylist() error {
 		return err
 	}
 
-	s.SegmentsInfo.LivePlaylistLocation = livePlaylistLocation
+	// SegmentsInfo is the message Info.SegmentResults points at
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) { s.SegmentsInfo.LivePlaylistLocation = livePlaylistLocation })
 	if !backup {
 		s.lastLivePlaylistUpload.Store(time.Now())
 	}

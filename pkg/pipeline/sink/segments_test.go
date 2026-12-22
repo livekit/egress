@@ -238,7 +238,8 @@ func newUploadingSegmentSink(t *testing.T, primary, backup *config.StorageConfig
 	t.Chdir(t.TempDir())
 
 	info := &livekit.EgressInfo{}
-	u, err := uploader.New(primary, backup, nil, nil, info)
+	pipelineConf := &config.PipelineConfig{Info: info}
+	u, err := uploader.New(primary, backup, nil, nil, pipelineConf)
 	require.NoError(t, err)
 
 	conf := &config.SegmentConfig{
@@ -265,6 +266,7 @@ func newUploadingSegmentSink(t *testing.T, primary, backup *config.StorageConfig
 	return &SegmentSink{
 		Uploader:              u,
 		SegmentConfig:         conf,
+		conf:                  pipelineConf,
 		callbacks:             callbacks,
 		playlist:              playlist,
 		livePlaylist:          livePlaylist,
