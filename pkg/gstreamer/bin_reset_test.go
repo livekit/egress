@@ -113,6 +113,28 @@ func (f *resetFixture) requireFlow(t *testing.T) {
 		"sibling receives no data")
 }
 
+// sendEOS returns once the EOS has reached the pad feeding the target.
+func (f *resetFixture) sendEOS(t *testing.T) {
+	t.Helper()
+
+	f.parent.mu.Lock()
+	eosSeen := f.parent.eosSeen[resetTarget]
+	f.parent.mu.Unlock()
+
+	f.pipeline.SendEOS()
+	require.Eventually(t, eosSeen.Load, 5*time.Second, time.Millisecond, "EOS did not reach the sink bin")
+}
+
+func (f *resetFixture) requireEOS(t *testing.T) {
+	t.Helper()
+
+	select {
+	case <-f.eos.Watch():
+	case <-time.After(5 * time.Second):
+		t.Fatal("pipeline did not reach EOS")
+	}
+}
+
 func (f *resetFixture) targetInPipeline() bool {
 	_, err := f.pipeline.bin.GetElementByName(resetTarget)
 	return err == nil
@@ -124,19 +146,56 @@ func TestResetSinkBinRedeliversEOS(t *testing.T) {
 	// the queue holds 200 buffers, far more than the sink takes before the test times out
 	f := newResetFixture(t, newSlowElement(t, 200*time.Millisecond), newTestSink(t, "fakesink"))
 
-	f.parent.mu.Lock()
-	eosSeen := f.parent.eosSeen[resetTarget]
-	f.parent.mu.Unlock()
-
-	f.pipeline.SendEOS()
-	require.Eventually(t, eosSeen.Load, 5*time.Second, time.Millisecond, "EOS did not reach the sink bin")
+	f.sendEOS(t)
 	require.NoError(t, f.parent.ResetSinkBin(resetTarget))
+	f.requireEOS(t)
+}
 
-	select {
-	case <-f.eos.Watch():
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not reach EOS")
-	}
+// An EOS that arrives while the sink bin is reset is dropped with the rest of its input, and has to be delivered again.
+func TestEOSDuringSinkBinReset(t *testing.T) {
+	gst.Init(nil)
+	f := newResetFixture(t, newSlowElement(t, time.Second), newTestSink(t, "fakesink"))
+
+	var reset core.Fuse
+	var resetErr error
+	go func() {
+		resetErr = f.parent.ResetSinkBin(resetTarget)
+		reset.Break()
+	}()
+	require.Eventually(t, f.target.claimed.Load, 5*time.Second, time.Microsecond, "reset did not start")
+	f.requireFlow(t)
+
+	f.sendEOS(t)
+	require.False(t, reset.IsBroken(), "precondition: the reset is still in progress")
+
+	<-reset.Watch()
+	require.NoError(t, resetErr)
+	f.requireEOS(t)
+}
+
+// The probe that drops the EOS can still be running when the reset finishes. The pad does not have the EOS pending until
+// the probe returns, so it cannot be relied on to resend it.
+func TestEOSDropOutlastsSinkBinReset(t *testing.T) {
+	gst.Init(nil)
+	f := newResetFixture(t, newTestSink(t, "fakesink"))
+
+	var release core.Fuse
+	defer release.Break()
+	f.parent.mu.Lock()
+	teePad := f.parent.pads[resetTarget].GetTarget()
+	f.parent.mu.Unlock()
+	teePad.AddProbe(gst.PadProbeTypeEventDownstream, func(_ *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		if event := info.GetEvent(); event == nil || event.Type() != gst.EventTypeEOS {
+			return gst.PadProbeOK
+		}
+		<-release.Watch()
+		return gst.PadProbeDrop
+	})
+
+	f.sendEOS(t)
+	require.NoError(t, f.parent.ResetSinkBin(resetTarget))
+	release.Break()
+	f.requireEOS(t)
 }
 
 // A sink bin that takes long to stop does not hold up its sibling, and a removal requested meanwhile happens once the

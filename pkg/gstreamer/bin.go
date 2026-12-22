@@ -371,9 +371,8 @@ func (b *Bin) ResetSinkBin(name string) error {
 	}
 
 	if eosSeen.Load() {
-		// no data follows an EOS, so push an event to make the pads resend the sticky events the restart lost
-		teePad.PushEvent(gst.NewGapEvent(0, 0))
-		srcGhostPad.PushEvent(gst.NewGapEvent(0, 0))
+		// nothing is pushed after an EOS, so the pads do not resend it; a sink that did receive it discards this one
+		sinkGhostPad.SendEvent(gst.NewEOSEvent())
 	}
 	return nil
 }
