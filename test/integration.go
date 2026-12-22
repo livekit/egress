@@ -49,7 +49,7 @@ func (r *Runner) RunTests(t *testing.T) {
 }
 
 func (r *Runner) run(t *testing.T, test *testCase) bool {
-	if !r.should(runRequestType[test.requestType]) {
+	if !r.should(requestFlag(test)) {
 		return true
 	}
 
