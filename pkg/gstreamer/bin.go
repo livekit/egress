@@ -16,6 +16,7 @@ package gstreamer
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -382,20 +383,19 @@ func (b *Bin) linkedSink(name string) (*Bin, *gst.GhostPad, *gst.GhostPad, *atom
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	for _, sink := range b.sinks {
-		if sink.bin.GetName() != name {
-			continue
-		}
-		sink.mu.Lock()
-		defer sink.mu.Unlock()
-
-		srcGhostPad, sinkGhostPad := b.pads[name], sink.pads[b.bin.GetName()]
-		if srcGhostPad == nil || sinkGhostPad == nil {
-			break
-		}
-		return sink, srcGhostPad, sinkGhostPad, b.eosSeen[name]
+	i := slices.IndexFunc(b.sinks, func(sink *Bin) bool { return sink.bin.GetName() == name })
+	if i < 0 {
+		return nil, nil, nil, nil
 	}
-	return nil, nil, nil, nil
+	sink := b.sinks[i]
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+
+	srcGhostPad, sinkGhostPad := b.pads[name], sink.pads[b.bin.GetName()]
+	if srcGhostPad == nil || sinkGhostPad == nil {
+		return nil, nil, nil, nil
+	}
+	return sink, srcGhostPad, sinkGhostPad, b.eosSeen[name]
 }
 
 // restartDrained restarts sink once no push through input is in progress. New pushes must already be held.
