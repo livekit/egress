@@ -329,6 +329,35 @@ func TestResetSinkBinFailure(t *testing.T) {
 	f.requireFlow(t)
 }
 
+// A push that outlasts the drain is still in the sink bin when the reset gives up, and must not fail its sibling.
+func TestResetSinkBinDrainTimeout(t *testing.T) {
+	gst.Init(nil)
+
+	f := newResetFixture(t, newTestSink(t, "fakesink"))
+	queue, err := f.target.bin.GetElementByName("target_queue")
+	require.NoError(t, err)
+
+	var stall, stalled, resumed atomic.Bool
+	queue.GetStaticPad("sink").AddProbe(gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		if stall.CompareAndSwap(true, false) {
+			stalled.Store(true)
+			time.Sleep(drainInputTimeout + time.Second)
+			resumed.Store(true)
+		}
+		return gst.PadProbeOK
+	})
+	stall.Store(true)
+	require.Eventually(t, stalled.Load, 5*time.Second, time.Millisecond)
+
+	require.Error(t, f.parent.ResetSinkBin(resetTarget))
+	require.False(t, resumed.Load(), "precondition: the push is still in progress")
+
+	f.requireRemoved(t)
+	f.requireFlow(t)
+	f.pipeline.SendEOS()
+	f.requireEOS(t)
+}
+
 // RemoveSinkBin does nothing after an EOS, and the pipeline must finish without a sink bin that failed to restart.
 func TestResetSinkBinFailureAfterEOS(t *testing.T) {
 	gst.Init(nil)

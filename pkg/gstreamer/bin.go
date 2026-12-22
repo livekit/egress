@@ -418,6 +418,7 @@ func restartDrained(sink *Bin, input *gst.Pad) error {
 // detachSinkBin performs the GStreamer operations to disconnect and remove a sink bin.
 func (b *Bin) detachSinkBin(sink *Bin, srcGhostPad, sinkGhostPad *gst.GhostPad) {
 	srcGhostPad.Unlink(sinkGhostPad.Pad)
+	// this also waits for a push in progress, which would return FLUSHING to the siblings if the bin stopped first
 	sinkGhostPad.SendEvent(gst.NewEOSEvent())
 
 	b.mu.Lock()
