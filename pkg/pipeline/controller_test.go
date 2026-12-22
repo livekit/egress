@@ -397,6 +397,51 @@ func TestStorageSetupFailureAfterEOSWithoutImages(t *testing.T) {
 	require.EqualValues(t, http.StatusBadRequest, info.ErrorCode)
 }
 
+// Both outputs and every segment waiting to upload report a storage setup failure at the same time.
+func TestConcurrentStorageSetupFailures(t *testing.T) {
+	lookupAllowed := make(chan struct{})
+	allowLookup := sync.OnceFunc(func() { close(lookupAllowed) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-lookupAllowed
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(allowLookup)
+	useS3Server(t, server.URL)
+
+	s3 := &livekit.S3Upload{AccessKey: "test", Secret: "test", Bucket: "test-bucket"}
+	c := newAudioController(t, &livekit.RoomCompositeEgressRequest{
+		FileOutputs: []*livekit.EncodedFileOutput{{
+			Filepath: "out.mp4",
+			Output:   &livekit.EncodedFileOutput_S3{S3: s3},
+		}},
+		SegmentOutputs: []*livekit.SegmentedFileOutput{{
+			FilenamePrefix:  "segment",
+			PlaylistName:    "playlist.m3u8",
+			SegmentDuration: 1,
+			Output:          &livekit.SegmentedFileOutput_S3{S3: s3},
+		}},
+	}, &staticSource{startedAt: time.Now().UnixNano()})
+
+	infoCh := make(chan *livekit.EgressInfo, 1)
+	go func() { infoCh <- c.Run(context.Background()) }()
+
+	select {
+	case <-c.playing.Watch():
+	case <-time.After(10 * time.Second):
+		t.Fatal("pipeline did not reach PLAYING")
+	}
+
+	// long enough to close several segments
+	time.Sleep(3500 * time.Millisecond)
+	allowLookup()
+
+	info := requireRunResult(t, infoCh)
+	require.Equal(t, livekit.EgressStatus_EGRESS_FAILED, info.Status)
+	require.Contains(t, info.Error, "S3 storage setup failed")
+	require.EqualValues(t, http.StatusBadRequest, info.ErrorCode)
+}
+
 type destinationCounts struct {
 	attached, detached, stalls float64
 }
