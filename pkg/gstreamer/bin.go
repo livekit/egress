@@ -339,12 +339,23 @@ func (b *Bin) probeRemoveSink(sink *Bin) {
 }
 
 // ResetSinkBin restarts a sink bin, dropping its input meanwhile so that no flow return from its stopped pads reaches
-// its siblings. A bin that fails to restart is left unlinked; b must end in a tee that allows unlinked pads.
+// its siblings. A bin that fails to restart is removed; b must end in a tee that allows unlinked pads.
 func (b *Bin) ResetSinkBin(name string) error {
 	sink, srcGhostPad, sinkGhostPad, eosSeen := b.linkedSink(name)
 	if sink == nil || b.GetState() >= StateStopping || !sink.claimed.CompareAndSwap(false, true) {
 		return nil
 	}
+
+	teePad := srcGhostPad.GetTarget()
+	hold := teePad.AddProbe(gst.PadProbeTypeDataDownstream, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		return gst.PadProbeDrop
+	})
+	if err := restartDrained(sink, teePad); err != nil {
+		// the claim and the hold stay, and RemoveSinkBin does nothing once the pipeline is ending
+		go b.detachSinkBin(sink, srcGhostPad, sinkGhostPad)
+		return err
+	}
+	teePad.RemoveProbe(hold)
 	defer func() {
 		sink.claimed.Store(false)
 		if eosSeen.Load() {
@@ -352,19 +363,6 @@ func (b *Bin) ResetSinkBin(name string) error {
 			go srcGhostPad.PushEvent(gst.NewGapEvent(0, 0))
 		}
 	}()
-
-	teePad := srcGhostPad.GetTarget()
-	hold := teePad.AddProbe(gst.PadProbeTypeDataDownstream, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
-		return gst.PadProbeDrop
-	})
-	err := restartDrained(sink, teePad)
-	if err != nil {
-		srcGhostPad.Unlink(sinkGhostPad.Pad)
-	}
-	teePad.RemoveProbe(hold)
-	if err != nil {
-		return err
-	}
 
 	if b.GetState() >= StateStopping {
 		// the pipeline may have stopped the bin before it was restarted

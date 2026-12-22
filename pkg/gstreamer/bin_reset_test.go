@@ -313,7 +313,7 @@ func TestResetSinkBinDoesNotWaitForRemoval(t *testing.T) {
 	f.requireEOS(t)
 }
 
-// A sink bin that cannot restart reports an error, leaves its sibling running and can still be removed.
+// A sink bin that cannot restart reports an error and is removed, and leaves its sibling running.
 func TestResetSinkBinFailure(t *testing.T) {
 	gst.Init(nil)
 
@@ -322,10 +322,55 @@ func TestResetSinkBinFailure(t *testing.T) {
 
 	breakSink()
 	require.Error(t, f.parent.ResetSinkBin(resetTarget))
+	f.requireRemoved(t)
 	f.requireFlow(t)
 
 	require.NoError(t, f.parent.RemoveSinkBin(resetTarget))
-	require.Eventually(t, func() bool { return !f.targetInPipeline() }, 5*time.Second, time.Millisecond,
-		"sink bin not removed")
 	f.requireFlow(t)
+}
+
+// RemoveSinkBin does nothing after an EOS, and the pipeline must finish without a sink bin that failed to restart.
+func TestResetSinkBinFailureAfterEOS(t *testing.T) {
+	gst.Init(nil)
+
+	sink, breakSink := newUnrestartableSink(t)
+	f := newResetFixture(t, newSlowElement(t, time.Second), sink)
+
+	reset := f.startReset(t)
+	breakSink()
+	f.sendEOS(t)
+	require.Empty(t, reset, "precondition: the reset is still in progress")
+
+	require.Error(t, <-reset)
+	require.NoError(t, f.parent.RemoveSinkBin(resetTarget))
+	f.requireRemoved(t)
+	f.requireEOS(t)
+}
+
+// A sink bin does not keep running in a pipeline that is stopped while the bin is reset.
+func TestStopDuringSinkBinReset(t *testing.T) {
+	gst.Init(nil)
+
+	run := func(t *testing.T, sink *gst.Element, duringReset func()) error {
+		f := newResetFixture(t, newSlowElement(t, time.Second), sink)
+		reset := f.startReset(t)
+		duringReset()
+		go f.pipeline.Stop()
+		require.Eventually(t, func() bool { return f.pipeline.GetState() >= StateStopping }, 5*time.Second, time.Microsecond)
+		require.Empty(t, reset, "precondition: the reset is still in progress")
+
+		err := <-reset
+		require.Eventually(t, func() bool {
+			return f.pipeline.GetState() == StateFinished && f.target.bin.GetCurrentState() == gst.StateNull
+		}, 5*time.Second, time.Millisecond, "sink bin not stopped")
+		return err
+	}
+
+	t.Run("sink restarts", func(t *testing.T) {
+		require.NoError(t, run(t, newTestSink(t, "fakesink"), func() {}))
+	})
+	t.Run("sink fails to restart", func(t *testing.T) {
+		sink, breakSink := newUnrestartableSink(t)
+		require.Error(t, run(t, sink, breakSink))
+	})
 }
