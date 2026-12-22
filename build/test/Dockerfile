@@ -199,6 +199,10 @@ RUN if [ "$TARGETPLATFORM" = "linux/arm64" ]; then ARCH=arm64; else ARCH=amd64; 
 
 # create egress user
 RUN useradd -ms /bin/bash -g root -G sudo,pulse,pulse-access egress
+# chrome streams are resampled into the null-sink rate (pulse.SinkSampleRate in egress)
+# WARNING: never set default-sample-rate to 48000 here. Chrome would play at 48000, pulse would switch
+# each idle null-sink to 48000 (the alternate rate), and web egress recordings would drift.
+RUN echo "resample-method = soxr-vhq" >> /etc/pulse/daemon.conf
 RUN mkdir -p home/egress/tmp home/egress/.cache/xdgr && \
     chown -R egress /home/egress
 RUN mkdir -p /out/output && chown -R egress /out

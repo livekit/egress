@@ -25,6 +25,7 @@ import (
 
 	"github.com/frostbyte73/core"
 	"github.com/linkdata/deadlock"
+	"go.uber.org/atomic"
 
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
@@ -47,6 +48,13 @@ const (
 
 	// chunk size used to shift a segment over the initialization boxes it starts with
 	segmentShiftSize = 1 << 20
+
+	// uploadsBehindAfter is how many segment durations may pass, while segments keep closing, without an upload
+	// landing on primary storage before the destination is delivery-stalled
+	uploadsBehindAfter = 3
+
+	// minUploadBudget is the least time without a primary upload before the destination is delivery-stalled
+	minUploadBudget = 10 * time.Second
 )
 
 type SegmentSink struct {
@@ -77,6 +85,12 @@ type SegmentSink struct {
 	closedSegments  chan SegmentUpdate
 	playlistUpdates chan SegmentUpdate
 	done            core.Fuse
+
+	// read by the delivery check
+	firstSegmentClosed     atomic.Time
+	lastSegmentClosed      atomic.Time
+	lastPrimaryUpload      atomic.Time
+	lastLivePlaylistUpload atomic.Time
 }
 
 type SegmentUpdate struct {
@@ -117,7 +131,7 @@ func newSegmentSink(
 	if err != nil {
 		return nil, err
 	}
-	watchInput(wd, segmentBin, types.EgressTypeSegments, string(o.SegmentOutputType))
+	watch := watchInput(wd, segmentBin, types.EgressTypeSegments, string(o.SegmentOutputType))
 	if err = p.AddSinkBin(segmentBin); err != nil {
 		return nil, err
 	}
@@ -138,6 +152,8 @@ func newSegmentSink(
 		closedSegments:        make(chan SegmentUpdate, maxPendingUploads),
 		playlistUpdates:       make(chan SegmentUpdate, maxPendingUploads),
 	}
+
+	watch.WatchDelivery(segmentSink.deliveryStalled)
 
 	if conf.Manifest != nil {
 		segmentSink.manifestPlaylist = conf.Manifest.AddPlaylist()
@@ -201,10 +217,13 @@ func (s *SegmentSink) handleClosedSegment(update SegmentUpdate) {
 			}
 		}
 
-		location, size, err := s.Upload(segmentLocalPath, segmentStoragePath, s.outputType, true)
+		location, size, backup, err := s.UploadWithDestination(segmentLocalPath, segmentStoragePath, s.outputType, true)
 		if err != nil {
 			s.callbacks.OnError(err)
 			return
+		}
+		if !backup {
+			s.lastPrimaryUpload.Store(time.Now())
 		}
 
 		// lock segment info updates
@@ -431,11 +450,48 @@ func (s *SegmentSink) uploadLivePlaylist() error {
 
 	liveLocalPath := path.Join(s.LocalDir, s.LivePlaylistFilename)
 	liveStoragePath := path.Join(s.StorageDir, s.LivePlaylistFilename)
-	livePlaylistLocation, _, err := s.Upload(liveLocalPath, liveStoragePath, s.OutputType, false)
-	if err == nil {
-		s.conf.UpdateInfo(func(_ *livekit.EgressInfo) { s.SegmentsInfo.LivePlaylistLocation = livePlaylistLocation })
+	livePlaylistLocation, _, backup, err := s.UploadWithDestination(liveLocalPath, liveStoragePath, s.OutputType, false)
+	if err != nil {
+		return err
 	}
-	return err
+
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) { s.SegmentsInfo.LivePlaylistLocation = livePlaylistLocation })
+	if !backup {
+		s.lastLivePlaylistUpload.Store(time.Now())
+	}
+	return nil
+}
+
+// deliveryStalled reports since when segments have kept closing without reaching primary storage, and why. An
+// upload that lands on backup storage does not count.
+func (s *SegmentSink) deliveryStalled(now time.Time) (time.Time, string) {
+	budget := max(uploadsBehindAfter*time.Duration(s.SegmentDuration)*time.Second, minUploadBudget)
+	first, last := s.firstSegmentClosed.Load(), s.lastSegmentClosed.Load()
+
+	if since, ok := overdueSince(now, first, last, s.lastPrimaryUpload.Load(), budget); ok {
+		return since, "uploads behind"
+	}
+	if s.livePlaylist != nil {
+		if since, ok := overdueSince(now, first, last, s.lastLivePlaylistUpload.Load(), budget); ok {
+			return since, "playlist stale"
+		}
+	}
+	return time.Time{}, ""
+}
+
+// overdueSince reports since when an upload has been overdue: a segment has closed since the last landing, or
+// since the first close when none has landed, and more than budget has passed since then.
+func overdueSince(now, firstClosed, lastClosed, landed time.Time, budget time.Duration) (time.Time, bool) {
+	if landed.IsZero() {
+		landed = firstClosed
+	}
+	if landed.IsZero() || !lastClosed.After(landed) {
+		return time.Time{}, false
+	}
+	if now.Sub(landed) > budget {
+		return landed, true
+	}
+	return time.Time{}, false
 }
 
 func (s *SegmentSink) UpdateStartDate(t time.Time) {
@@ -474,6 +530,13 @@ func (s *SegmentSink) FragmentClosed(filepath string, endTime uint64) error {
 	}
 
 	filename := filepath[len(s.LocalDir)+1:]
+
+	// stamped before the segment is queued, so its upload always lands after its close
+	now := time.Now()
+	if s.firstSegmentClosed.Load().IsZero() {
+		s.firstSegmentClosed.Store(now)
+	}
+	s.lastSegmentClosed.Store(now)
 
 	select {
 	case s.closedSegments <- SegmentUpdate{

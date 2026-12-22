@@ -48,6 +48,9 @@ const (
 	// and well below even a 32 kbps audio-only stream's per-poll growth (~20 KB),
 	// keeping margin on both sides without eating into low-bitrate headroom.
 	livenessProgressThreshold = 4 * 1024
+
+	// silentAfter is how long a stream that has delivered may write nothing before it is delivery-stalled
+	silentAfter = 10 * time.Second
 )
 
 type StreamBin struct {
@@ -77,7 +80,7 @@ type Stream struct {
 	// the socket; TCP backpressure ensures it stalls under the same failure modes we
 	// care about (TCP wedge, internal sink wedge, remote close).
 	lastOutBytesTotal int64
-	lastProgressAt    time.Time
+	lastProgressAt    atomic.Time
 	// monitorObservedProgress flips to true the first time the monitor sees byte
 	// growth above livenessProgressThreshold between two ticks — i.e. real
 	// streaming progress, not just RTMP chunk/control traffic from a single
@@ -375,7 +378,7 @@ func (s *Stream) Stats() (*logging.StreamStats, bool) {
 
 func (s *Stream) StartMonitor() {
 	s.monitorStarted.Once(func() {
-		s.lastProgressAt = time.Now()
+		s.lastProgressAt.Store(time.Now())
 		go s.runMonitor()
 	})
 }
@@ -443,9 +446,9 @@ func (s *Stream) applyLiveness(current int64, now time.Time) {
 	last := s.lastOutBytesTotal
 	s.lastOutBytesTotal = current
 
-	switch evaluateLiveness(current, last, s.lastProgressAt, now) {
+	switch evaluateLiveness(current, last, s.lastProgressAt.Load(), now) {
 	case livenessActionRealProgress:
-		s.lastProgressAt = now
+		s.lastProgressAt.Store(now)
 		s.monitorObservedProgress.Store(true)
 		s.reconnections.Store(0)
 		s.disconnectedAt.Store(time.Time{})
@@ -455,6 +458,20 @@ func (s *Stream) applyLiveness(current int64, now time.Time) {
 		logger.Warnw("stream liveness check failed", err, "url", s.Conf.RedactedUrl)
 		s.sink.Error("stream wedged", err)
 	}
+}
+
+// DeliveryStalled reports since when the stream has not been delivering, and why. A stream that has not delivered
+// yet is not stalled.
+func (s *Stream) DeliveryStalled(now time.Time) (time.Time, string) {
+	if t := s.disconnectedAt.Load(); !t.IsZero() {
+		return t, "disconnected"
+	}
+	if s.monitorObservedProgress.Load() {
+		if t := s.lastProgressAt.Load(); now.Sub(t) > silentAfter {
+			return t, "silent"
+		}
+	}
+	return time.Time{}, ""
 }
 
 // sink stats sometimes returns strings instead of uint64

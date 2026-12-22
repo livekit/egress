@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/livekit/egress/pkg/config"
+	"github.com/livekit/egress/pkg/pipeline/source/pulse"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/egress"
 	"github.com/livekit/protocol/livekit"
@@ -112,6 +113,10 @@ func (r *Runner) executeTest(t *testing.T, test *testCase) {
 	egressID := r.startEgress(t, req)
 	startedAt := time.Now()
 	time.Sleep(testDuration / 4)
+
+	if p.SourceType == types.SourceTypeWeb {
+		checkPulseSinkRate(t, egressID, p.AudioEnabled)
+	}
 
 	// create dot files if needed
 	if r.Dotfiles {
@@ -247,6 +252,39 @@ func (r *Runner) executeTest(t *testing.T, test *testCase) {
 	if test.imageOptions != nil {
 		r.verifyImages(t, p, res)
 	}
+}
+
+// checkPulseSinkRate verifies that the egress null-sink, and the pulsesrc recording its monitor, run at pulse.SinkSampleRate.
+func checkPulseSinkRate(t *testing.T, egressID string, audioEnabled bool) {
+	info, err := pulse.List()
+	require.NoError(t, err)
+
+	rate := fmt.Sprintf(" %dHz", pulse.SinkSampleRate)
+	monitor := -1
+	for _, sink := range info.Sinks {
+		if sink.Name != egressID {
+			continue
+		}
+		require.True(t, strings.HasSuffix(sink.SampleSpecification, rate), "pulse sink sample spec %q", sink.SampleSpecification)
+		for _, source := range info.Sources {
+			if source.Name == sink.MonitorSource {
+				monitor = source.Index
+			}
+		}
+	}
+	require.NotEqual(t, -1, monitor, "no pulse sink monitor for %s", egressID)
+
+	if !audioEnabled {
+		return
+	}
+	var readers int
+	for _, output := range info.SourceOutputs {
+		if output.Source == monitor {
+			readers++
+			require.True(t, strings.HasSuffix(output.SampleSpecification, rate), "pulse source output sample spec %q", output.SampleSpecification)
+		}
+	}
+	require.Equal(t, 1, readers, "pulse source outputs on %s", egressID)
 }
 
 func (r *Runner) setRoomNameForTest(test *testCase) {
