@@ -52,7 +52,7 @@ func TestUploader(t *testing.T) {
 	}
 
 	info := &livekit.EgressInfo{}
-	u := New(primary, backup, nil, nil, info)
+	u := New(primary, backup, nil, nil, &config.PipelineConfig{Info: info})
 
 	filepath := "uploader_test.go"
 	storagePath := "uploader_test.go"
@@ -189,7 +189,7 @@ func TestUploadErrorHasStatusCode(t *testing.T) {
 				},
 			}
 
-			u := New(primary, nil, nil, nil, &livekit.EgressInfo{})
+			u := New(primary, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 
 			_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 			require.Error(t, err)
@@ -229,7 +229,7 @@ func TestBackupUploadErrorIsNotDestinationError(t *testing.T) {
 	backup := s3Config(newStatusServer(http.StatusInternalServerError).URL)
 
 	t.Run("primary and backup fail", func(t *testing.T) {
-		u := New(primary, backup, nil, nil, &livekit.EgressInfo{})
+		u := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 
 		_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 		require.Error(t, err)
@@ -237,7 +237,7 @@ func TestBackupUploadErrorIsNotDestinationError(t *testing.T) {
 	})
 
 	t.Run("backup fails after primary failover", func(t *testing.T) {
-		u := New(primary, backup, nil, nil, &livekit.EgressInfo{})
+		u := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 		u.primaryFailed.Store(true)
 
 		_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
@@ -326,7 +326,7 @@ func TestStorageFailureErrorCode(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			u := New(tc.primary, tc.backup, nil, nil, &livekit.EgressInfo{})
+			u := New(tc.primary, tc.backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 			u.primaryFailed.Store(tc.primaryFailed)
 			_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 			require.Error(t, err)
@@ -359,7 +359,7 @@ func TestUploadToBlockedRequestStorage(t *testing.T) {
 			MaxRetries:            5,
 			BlockPrivateAddresses: true,
 		},
-	}, nil, nil, nil, &livekit.EgressInfo{})
+	}, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 
 	start := time.Now()
 	_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)

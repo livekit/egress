@@ -152,7 +152,7 @@ func TestUploadErrorMessageTokenRequest(t *testing.T) {
 }
 
 func upload(conf *config.StorageConfig) error {
-	u := New(conf, nil, nil, nil, &livekit.EgressInfo{})
+	u := New(conf, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 	_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 	return err
 }

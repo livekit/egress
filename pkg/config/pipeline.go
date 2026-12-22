@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-gst/go-gst/gst/app"
+	"github.com/linkdata/deadlock"
 	"github.com/pion/webrtc/v4"
 	"go.opentelemetry.io/otel"
 	"go.uber.org/atomic"
@@ -60,6 +61,7 @@ type PipelineConfig struct {
 	FinalizationRequired bool                                `yaml:"-"`
 
 	Info            *livekit.EgressInfo `yaml:"-"`
+	infoMu          deadlock.Mutex      `yaml:"-"`
 	Manifest        *Manifest           `yaml:"-"`
 	Live            bool                `yaml:"-"`
 	IsReplay        bool                `yaml:"-"`
@@ -1179,4 +1181,19 @@ func replaceAndClean(s string, replacements map[string]string) string {
 		s = strings.ReplaceAll(s, template, value)
 	}
 	return clean(s)
+}
+
+// UpdateInfo runs fn with exclusive access to Info and the nested result messages it references.
+// fn must not block on IPC, GStreamer or uploads.
+func (p *PipelineConfig) UpdateInfo(fn func(info *livekit.EgressInfo)) {
+	p.infoMu.Lock()
+	defer p.infoMu.Unlock()
+	fn(p.Info)
+}
+
+// InfoSnapshot returns a copy of Info that is safe to read and marshal from any goroutine.
+func (p *PipelineConfig) InfoSnapshot() *livekit.EgressInfo {
+	p.infoMu.Lock()
+	defer p.infoMu.Unlock()
+	return proto.Clone(p.Info).(*livekit.EgressInfo)
 }

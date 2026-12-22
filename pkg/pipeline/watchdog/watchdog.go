@@ -20,9 +20,16 @@
 // websocket output or a non-live pipeline, a blocked sink stops the clocks
 // too. A destination is stalled when any input that has to be fed is quiet.
 // An input does not have to be fed while the source track it carries is
-// inactive, which only a pipeline that copies its tracks reports. Destinations
-// count as active, and stalls are measured, between the pipeline reaching
-// PLAYING and EOS.
+// inactive, which only a pipeline that copies its tracks reports.
+//
+// A destination whose sink registers a delivery check is also watched on the
+// far side: it is delivery-stalled while the pipeline produces media for it
+// and the check reports that the media is not reaching the destination on
+// time. A production stall takes precedence: delivery is measured up to the
+// last media in, so no time is in both.
+//
+// Destinations count as active, and stalls are measured, between the pipeline
+// reaching PLAYING and EOS.
 package watchdog
 
 import (
@@ -44,13 +51,21 @@ const (
 )
 
 // Recorder receives the counts the watchdog emits. Every attach is matched by
-// a detach and every stall start by a stall end.
+// a detach and every stall start by a stall end. The downtime reported for a
+// delivery stall adds up to its duration.
 type Recorder interface {
 	DestinationAttached(requestType, outputKind string)
 	DestinationDetached(requestType, outputKind string)
 	ProductionStallStarted(requestType, outputKind string)
 	ProductionStallEnded(requestType, outputKind string, stalledFor time.Duration)
+	DeliveryStallStarted(requestType, outputKind string)
+	DeliveryStallEnded(requestType, outputKind string, stalledFor time.Duration)
+	DeliveryDowntime(requestType, outputKind string, downtime time.Duration)
 }
+
+// DeliveryCheck reports since when a destination has been failing to deliver
+// what the pipeline hands it, and why. A zero time means it is delivering.
+type DeliveryCheck func(now time.Time) (since time.Time, reason string)
 
 type Options struct {
 	// Position reports the pipeline's playhead position, which is logged with
@@ -93,6 +108,21 @@ type Destination struct {
 	clockStart time.Time
 	stallStart time.Time
 	counted    bool
+
+	// the delivery side, guarded by Watchdog.mu
+	delivery       DeliveryCheck
+	deliveryStall  time.Time // start of the open delivery stall
+	deliveryReason string
+	deliveryFrom   time.Time // a delivery stall starts no earlier than this
+	accruedTo      time.Time // downtime of the open delivery stall is counted up to here
+}
+
+// WatchDelivery registers the check the watchdog runs on every tick while the
+// destination is attached and its production is not stalled.
+func (d *Destination) WatchDelivery(check DeliveryCheck) {
+	d.w.mu.Lock()
+	d.delivery = check
+	d.w.mu.Unlock()
 }
 
 // Input registers an upstream bin that feeds the destination and returns the
@@ -141,12 +171,19 @@ func (d *Destination) closeStall(now time.Time) (event, bool) {
 	return e, true
 }
 
+func (d *Destination) deliveryStalled() bool {
+	return !d.deliveryStall.IsZero()
+}
+
 // event is a stall starting or ending. A stall ends by recovering, or is closed when its destination is detached
 // or the input causing it no longer has to be fed. input names the quiet input when the destination has several.
+// A delivery stall carries the reason its check gave, and is also closed when a production stall takes over.
 type event struct {
 	kind        types.EgressType
 	name        string
 	input       string
+	delivery    bool
+	reason      string
 	started     bool
 	recovered   bool
 	stalledFor  time.Duration
@@ -226,7 +263,7 @@ func (w *Watchdog) Inputs() map[string][]string {
 	return inputs
 }
 
-// Detach unregisters a destination, ending its stall if one is open.
+// Detach unregisters a destination, ending its stalls if any are open.
 func (w *Watchdog) Detach(d *Destination) {
 	w.mu.Lock()
 	events := w.detachLocked(d, w.now())
@@ -235,7 +272,7 @@ func (w *Watchdog) Detach(d *Destination) {
 	w.log(events)
 }
 
-// detachLocked removes a destination and records the end of its stall and its detach.
+// detachLocked removes a destination and records the end of its stalls and its detach.
 func (w *Watchdog) detachLocked(d *Destination, now time.Time) []event {
 	if _, ok := w.destinations[d]; !ok {
 		return nil
@@ -244,6 +281,9 @@ func (w *Watchdog) detachLocked(d *Destination, now time.Time) []event {
 
 	var events []event
 	if e, ok := d.closeStall(now); ok {
+		events = append(events, e)
+	}
+	if e, ok := w.closeDeliveryStallLocked(d, now, false); ok {
 		events = append(events, e)
 	}
 	w.recordLocked(events)
@@ -355,24 +395,11 @@ func (w *Watchdog) check() []event {
 	now := w.now()
 	var events []event
 	for d := range w.destinations {
-		last, quietInput, exempt := w.progressLocked(d)
-		overdue := !exempt && now.Sub(last) >= w.threshold
-		if d.stalled() {
-			if exempt {
-				e, _ := d.closeStall(now)
-				events = append(events, e)
-			} else if !overdue {
-				events = append(events, event{kind: d.kind, name: d.name, recovered: true, stalledFor: last.Sub(d.stallStart)})
-				d.stallStart = time.Time{}
-			}
-			continue
+		wasStalled := d.stalled()
+		if e, ok := w.checkProductionLocked(d, now); ok {
+			events = append(events, e)
 		}
-		if overdue {
-			d.stallStart = last
-			e := event{kind: d.kind, name: d.name, started: true, stalledFor: now.Sub(last)}
-			if len(d.inputs) > 1 {
-				e.input = quietInput
-			}
+		if e, ok := w.checkDeliveryLocked(d, now, wasStalled || d.stalled()); ok {
 			events = append(events, e)
 		}
 	}
@@ -388,6 +415,103 @@ func (w *Watchdog) check() []event {
 	}
 	w.log(events)
 	return events
+}
+
+// checkProductionLocked evaluates the destination's inputs and returns the production stall that started or ended.
+func (w *Watchdog) checkProductionLocked(d *Destination, now time.Time) (event, bool) {
+	last, quietInput, exempt := w.progressLocked(d)
+	overdue := !exempt && now.Sub(last) >= w.threshold
+	if d.stalled() {
+		if exempt {
+			return d.closeStall(now)
+		}
+		if !overdue {
+			e := event{kind: d.kind, name: d.name, recovered: true, stalledFor: last.Sub(d.stallStart)}
+			d.stallStart = time.Time{}
+			return e, true
+		}
+		return event{}, false
+	}
+	if !overdue {
+		return event{}, false
+	}
+	d.stallStart = last
+	e := event{kind: d.kind, name: d.name, started: true, stalledFor: now.Sub(last)}
+	if len(d.inputs) > 1 {
+		e.input = quietInput
+	}
+	return e, true
+}
+
+// checkDeliveryLocked returns the delivery stall that started or ended. A production stall takes precedence.
+func (w *Watchdog) checkDeliveryLocked(d *Destination, now time.Time, productionStalled bool) (event, bool) {
+	if d.delivery == nil {
+		return event{}, false
+	}
+	until := w.lastMediaLocked(d, now)
+	if productionStalled {
+		e, ok := w.closeDeliveryStallLocked(d, until, false)
+		d.deliveryFrom = now
+		return e, ok
+	}
+
+	since, reason := d.delivery(now)
+	if since.IsZero() {
+		return w.closeDeliveryStallLocked(d, until, true)
+	}
+	if d.deliveryStalled() {
+		w.accrueDowntimeLocked(d, until)
+		return event{}, false
+	}
+
+	for _, from := range []time.Time{d.clockStart, d.deliveryFrom} {
+		if since.Before(from) {
+			since = from
+		}
+	}
+	if !since.Before(until) {
+		return event{}, false
+	}
+	d.deliveryStall, d.deliveryReason, d.accruedTo = since, reason, since
+	w.accrueDowntimeLocked(d, until)
+	return event{
+		kind: d.kind, name: d.name, delivery: true, reason: reason, started: true, stalledFor: until.Sub(since),
+	}, true
+}
+
+// lastMediaLocked returns when media last entered the destination, the time delivery is measured up to.
+func (w *Watchdog) lastMediaLocked(d *Destination, now time.Time) time.Time {
+	last, _, exempt := w.progressLocked(d)
+	if exempt || last.After(now) {
+		return now
+	}
+	return last
+}
+
+// closeDeliveryStallLocked ends an open delivery stall at the given time, counting its downtime up to then.
+func (w *Watchdog) closeDeliveryStallLocked(d *Destination, at time.Time, recovered bool) (event, bool) {
+	if !d.deliveryStalled() {
+		return event{}, false
+	}
+	if at.Before(d.accruedTo) {
+		at = d.accruedTo
+	}
+	w.accrueDowntimeLocked(d, at)
+	e := event{
+		kind: d.kind, name: d.name, delivery: true, reason: d.deliveryReason, recovered: recovered,
+		stalledFor: at.Sub(d.deliveryStall),
+	}
+	d.deliveryStall, d.deliveryReason, d.accruedTo = time.Time{}, "", time.Time{}
+	d.deliveryFrom = at
+	return e, true
+}
+
+// accrueDowntimeLocked counts the time an open delivery stall has lasted since it was last counted.
+func (w *Watchdog) accrueDowntimeLocked(d *Destination, until time.Time) {
+	if elapsed := until.Sub(d.accruedTo); elapsed > 0 {
+		w.recorder.DeliveryDowntime(w.requestType, string(d.kind), elapsed)
+		d.accruedTo = until
+	}
 }
 
 // progressLocked returns when the destination last made progress: the least
@@ -428,9 +552,14 @@ func (w *Watchdog) exemptLocked(input string) bool {
 // seen out of order.
 func (w *Watchdog) recordLocked(events []event) {
 	for _, e := range events {
-		if e.started {
+		switch {
+		case e.delivery && e.started:
+			w.recorder.DeliveryStallStarted(w.requestType, string(e.kind))
+		case e.delivery:
+			w.recorder.DeliveryStallEnded(w.requestType, string(e.kind), e.stalledFor)
+		case e.started:
 			w.recorder.ProductionStallStarted(w.requestType, string(e.kind))
-		} else {
+		default:
 			w.recorder.ProductionStallEnded(w.requestType, string(e.kind), e.stalledFor)
 		}
 	}
@@ -450,13 +579,18 @@ func (w *Watchdog) log(events []event) {
 		if e.hasPosition {
 			fields = append(fields, "position", e.position)
 		}
+		stalled, resumed, closed := "production stalled", "production resumed", "production stall closed"
+		if e.delivery {
+			fields = append(fields, "reason", e.reason)
+			stalled, resumed, closed = "delivery stalled", "delivery resumed", "delivery stall closed"
+		}
 		switch {
 		case e.started:
-			logger.Warnw("production stalled", nil, fields...)
+			logger.Warnw(stalled, nil, fields...)
 		case e.recovered:
-			logger.Infow("production resumed", fields...)
+			logger.Infow(resumed, fields...)
 		default:
-			logger.Infow("production stall closed", fields...)
+			logger.Infow(closed, fields...)
 		}
 	}
 }

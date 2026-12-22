@@ -71,7 +71,7 @@ func newImageSink(
 	monitor *stats.HandlerMonitor,
 	wd *watchdog.Watchdog,
 ) (*ImageSink, error) {
-	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
+	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
 
 	watch := wd.Attach(types.EgressTypeImages, string(o.OutputType))
 	imageBin, err := builder.BuildImageBin(o, p, conf, watch.Input)
@@ -123,7 +123,7 @@ func (s *ImageSink) Start() error {
 }
 
 func (s *ImageSink) handleNewImage(update *imageUpdate) error {
-	s.ImagesInfo.ImageCount++
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) { s.ImagesInfo.ImageCount++ })
 
 	filename := update.filename
 	ts := s.getImageTime(update.timestamp)

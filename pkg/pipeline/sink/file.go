@@ -25,6 +25,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
+	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 )
 
@@ -43,7 +44,7 @@ func newFileSink(
 	monitor *stats.HandlerMonitor,
 	wd *watchdog.Watchdog,
 ) (*FileSink, error) {
-	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
+	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
 
 	fileBin, err := builder.BuildFileBin(p, conf)
 	if err != nil {
@@ -88,8 +89,10 @@ func (s *FileSink) Close() error {
 		return err
 	}
 
-	s.FileInfo.Location = location
-	s.FileInfo.Size = size
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) {
+		s.FileInfo.Location = location
+		s.FileInfo.Size = size
+	})
 	logger.Debugw("file upload completed",
 		"bytes", size,
 		"duration", time.Since(start))
