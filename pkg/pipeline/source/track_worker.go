@@ -227,7 +227,7 @@ func (s *SDKSource) updatePreInitStateLocked(op Operation, ts *config.TrackSourc
 		s.AudioTranscoding = !s.OpusPassthrough(ts.MimeType)
 		s.AudioTracks = append(s.AudioTracks, ts)
 
-	case types.MimeTypeH264, types.MimeTypeVP8, types.MimeTypeVP9, types.MimeTypeAV1:
+	case types.MimeTypeH264, types.MimeTypeH265, types.MimeTypeVP8, types.MimeTypeVP9, types.MimeTypeAV1:
 		s.VideoEnabled = true
 		s.VideoInCodec = ts.MimeType
 		if s.VideoOutCodec == "" {
@@ -523,6 +523,11 @@ func (s *SDKSource) createWriterForOp(op Operation) (*sdk.AppWriter, *config.Tra
 
 	case types.MimeTypeH264, types.MimeTypeVP8, types.MimeTypeVP9, types.MimeTypeAV1:
 		// Video codecs - no special setup needed here
+
+	case types.MimeTypeH265:
+		if !s.TrackPreserving() {
+			return nil, nil, errors.ErrNotSupported(string(ts.MimeType))
+		}
 
 	default:
 		return nil, nil, errors.ErrNotSupported(string(ts.MimeType))

@@ -15,10 +15,10 @@ tool github.com/maxbrunsfeld/counterfeiter/v6
 
 require (
 	github.com/Shopify/toxiproxy/v2 v2.12.0
-	github.com/aws/smithy-go v1.28.9
-	github.com/chromedp/cdproto v0.160.8
+	github.com/aws/smithy-go v1.28.11
+	github.com/chromedp/cdproto v0.160.12
 	github.com/chromedp/chromedp v0.24.0
-	github.com/foxglove/mcap/go/mcap v1.9.0
+	github.com/foxglove/mcap/go/mcap v1.10.0
 	github.com/frostbyte73/core v0.1.1
 	github.com/go-gst/go-glib v1.4.1-0.20250303082535-35ebad1471fd
 	github.com/go-gst/go-gst v1.4.0
@@ -30,7 +30,7 @@ require (
 	github.com/livekit/media-samples/avsync v0.0.0-20261030142945-16e8865b2517
 	github.com/livekit/media-sdk v0.1.1
 	github.com/livekit/mediatransportutil v0.0.0-20261031130836-5b63b1f53a6c
-	github.com/livekit/protocol v1.55.1-0.20261130210252-12771e8e69ec
+	github.com/livekit/protocol v1.56.1-0.20261217221107-96ac926618ea
 	github.com/livekit/psrpc v0.8.2
 	github.com/livekit/server-sdk-go/v2 v2.19.1-0.20261112154422-d28786dd4099
 	github.com/livekit/storage v0.0.0-20261123215119-c5ec8ae10ffe
@@ -127,7 +127,7 @@ require (
 	github.com/jellydator/ttlcache/v3 v3.4.1 // indirect
 	github.com/josharian/native v1.1.0 // indirect
 	github.com/jxskiss/base62 v1.1.0 // indirect
-	github.com/klauspost/compress v1.20.1 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/lithammer/shortuuid/v4 v4.3.0 // indirect
 	github.com/livekit/storage/objects v0.2.0 // indirect
@@ -140,7 +140,7 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/oracle/oci-go-sdk/v65 v65.126.1 // indirect
 	github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b // indirect
-	github.com/pierrec/lz4/v4 v4.1.28 // indirect
+	github.com/pierrec/lz4/v4 v4.1.33 // indirect
 	github.com/pion/datachannel v1.6.3 // indirect
 	github.com/pion/dtls/v3 v3.1.15 // indirect
 	github.com/pion/dtls/v4 v4.0.0-rc.8 // indirect

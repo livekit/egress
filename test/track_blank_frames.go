@@ -17,6 +17,7 @@
 package test
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -203,7 +204,7 @@ func (r *Runner) testTrackBlankFrames(mimeType types.MimeType) func(t *testing.T
 		test.videoCodec = mimeType
 
 		req := r.buildRequest(test)
-		p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+		p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 		require.NoError(t, err)
 		p.GetFileConfig().OutputType = test.fileOptions.outputType
 

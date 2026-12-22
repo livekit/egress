@@ -186,7 +186,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 		if err != nil {
 			return nil, errors.ErrGstPipelineError(err)
 		}
-		if err = sink.SetProperty("uri", stream.ParsedUrl); err != nil {
+		if err = sink.SetProperty("uri", stream.DialUrl); err != nil {
 			return nil, errors.ErrGstPipelineError(err)
 		}
 		if err = sink.SetProperty("wait-for-connection", false); err != nil {

@@ -254,6 +254,10 @@ func ErrInvalidUrl(url string, reason string) error {
 	return psrpc.NewErrorf(psrpc.InvalidArgument, "invalid url %s: %s", url, reason)
 }
 
+func ErrUrlLookupUnavailable(url string, reason string) error {
+	return psrpc.NewErrorf(psrpc.Unavailable, "could not resolve url %s: %s", url, reason)
+}
+
 func ErrUploadFailed(location string, err error) error {
 	return psrpc.NewErrorf(psrpc.InvalidArgument, "%s upload failed: %w", location, err)
 }

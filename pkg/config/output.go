@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"net/url"
 
 	"github.com/livekit/egress/pkg/errors"
@@ -37,7 +38,7 @@ func (o outputConfig) GetOutputType() types.OutputType {
 	return o.OutputType
 }
 
-func (p *PipelineConfig) updateEncodedOutputs(req egress.EncodedOutput) error {
+func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.EncodedOutput) error {
 	files := req.GetFileOutputs()
 	streams := req.GetStreamOutputs()
 	segments := req.GetSegmentOutputs()
@@ -76,6 +77,7 @@ func (p *PipelineConfig) updateEncodedOutputs(req egress.EncodedOutput) error {
 
 	// stream output
 	var stream *livekit.StreamOutput
+	var lookupErr error
 	switch len(streams) {
 	case 0:
 		if r, ok := req.(egress.EncodedOutputDeprecated); ok {
@@ -113,32 +115,38 @@ func (p *PipelineConfig) updateEncodedOutputs(req egress.EncodedOutput) error {
 			outputType = types.OutputTypeSRT
 		}
 
-		conf, err := p.getStreamConfig(outputType, stream.Urls, stream.Destinations)
+		conf, err := p.getStreamConfig(ctx, outputType, stream.Urls, stream.Destinations)
 		if err != nil {
 			return err
 		}
 
-		numStreams := len(stream.Urls) + len(stream.Destinations)
-		p.Outputs[types.EgressTypeStream] = []OutputConfig{conf}
-		p.OutputCount.Add(int32(numStreams))
-		if p.VideoEnabled {
-			p.VideoEncoding = true
+		numStreams := conf.streamCount()
+		if conf.allFailed() {
+			lookupErr = conf.lookupErr
+		} else {
+			p.Outputs[types.EgressTypeStream] = []OutputConfig{conf}
+			p.OutputCount.Add(int32(numStreams))
+			if p.VideoEnabled {
+				p.VideoEncoding = true
+			}
 		}
 
-		streamInfoList := make([]*livekit.StreamInfo, 0, numStreams)
-		conf.Streams.Range(func(_, stream any) bool {
-			streamInfoList = append(streamInfoList, stream.(*Stream).StreamInfo)
-			return true
-		})
+		streamInfoList := conf.streamInfos()
 		p.Info.StreamResults = streamInfoList
 
 		if len(files)+len(segments)+len(images) == 0 {
 			// empty stream output only valid in combination with other outputs
 			if numStreams == 0 {
+				if conf.lookupErr != nil {
+					return conf.lookupErr
+				}
 				return errors.ErrInvalidInput("stream url")
 			}
 
 			p.Info.Result = &livekit.EgressInfo_Stream{Stream: &livekit.StreamInfoList{Info: streamInfoList}} //nolint:staticcheck // keep deprecated field for older clients
+		}
+		if conf.allFailed() {
+			stream = nil
 		}
 	}
 
@@ -213,13 +221,16 @@ func (p *PipelineConfig) updateEncodedOutputs(req egress.EncodedOutput) error {
 	}
 
 	if p.OutputCount.Load() == 0 {
+		if lookupErr != nil {
+			return lookupErr
+		}
 		return errors.ErrInvalidInput("output")
 	}
 
 	return nil
 }
 
-func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
+func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressRequest) error {
 	outputs := req.GetOutputs()
 	if len(outputs) == 0 {
 		return errors.ErrInvalidInput("output")
@@ -236,6 +247,7 @@ func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
 	}
 
 	var hasFile, hasStream, hasSegments bool
+	var lookupErr error
 	var fileCount, streamCount, segmentCount int
 
 	for _, output := range outputs {
@@ -314,24 +326,23 @@ func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
 				p.VideoDecoding = false
 			}
 
-			conf, err := p.getStreamConfig(outputType, stream.Urls, stream.Destinations)
+			conf, err := p.getStreamConfig(ctx, outputType, stream.Urls, stream.Destinations)
 			if err != nil {
 				return err
 			}
 
-			numStreams := len(stream.Urls) + len(stream.Destinations)
+			p.Info.StreamResults = conf.streamInfos()
+			if conf.allFailed() {
+				hasStream = false
+				lookupErr = conf.lookupErr
+				continue
+			}
+
 			p.Outputs[egressType] = []OutputConfig{conf}
-			p.OutputCount.Add(int32(numStreams))
+			p.OutputCount.Add(int32(conf.streamCount()))
 			if p.VideoEnabled && !p.Passthrough {
 				p.VideoEncoding = true
 			}
-
-			streamInfoList := make([]*livekit.StreamInfo, 0, numStreams)
-			conf.Streams.Range(func(_, s any) bool {
-				streamInfoList = append(streamInfoList, s.(*Stream).StreamInfo)
-				return true
-			})
-			p.Info.StreamResults = streamInfoList
 
 		case *livekit.Output_Segments:
 			segmentCount++
@@ -376,6 +387,9 @@ func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
 	}
 
 	if p.OutputCount.Load() == 0 {
+		if lookupErr != nil {
+			return lookupErr
+		}
 		return errors.ErrInvalidInput("output")
 	}
 
@@ -414,7 +428,7 @@ func (p *PipelineConfig) updateOutputs(req egress.EgressRequest) error {
 	return nil
 }
 
-func (p *PipelineConfig) updateDirectOutput(req *livekit.TrackEgressRequest) error {
+func (p *PipelineConfig) updateDirectOutput(ctx context.Context, req *livekit.TrackEgressRequest) error {
 	switch o := req.Output.(type) {
 	case *livekit.TrackEgressRequest_File:
 		conf, err := p.getDirectFileConfig(o.File)
@@ -430,7 +444,7 @@ func (p *PipelineConfig) updateDirectOutput(req *livekit.TrackEgressRequest) err
 		p.FinalizationRequired = true
 
 	case *livekit.TrackEgressRequest_WebsocketUrl:
-		conf, err := p.getStreamConfig(types.OutputTypeRaw, []string{o.WebsocketUrl}, nil)
+		conf, err := p.getStreamConfig(ctx, types.OutputTypeRaw, []string{o.WebsocketUrl}, nil)
 		if err != nil {
 			return err
 		}

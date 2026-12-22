@@ -47,6 +47,9 @@ type PipelineConfig struct {
 	HandlerID string `yaml:"handler_id"`
 	TmpDir    string `yaml:"tmp_dir"`
 
+	// raw stream url -> error, for streams whose host lookup failed when the request was validated
+	StreamLookupFailures map[string]string `yaml:"stream_lookup_failures,omitempty"`
+
 	types.RequestType `yaml:"-"`
 	SourceConfig      `yaml:"-"`
 	AudioConfig       `yaml:"-"`
@@ -162,6 +165,16 @@ type VideoConfig struct {
 	KeyFrameInterval float64
 }
 
+// NewHandlerConfig returns the config passed to the handler process for a validated request.
+func NewHandlerConfig(base BaseConfig, handlerID, tmpDir string, validated *PipelineConfig) *PipelineConfig {
+	return &PipelineConfig{
+		BaseConfig:           base,
+		HandlerID:            handlerID,
+		TmpDir:               tmpDir,
+		StreamLookupFailures: validated.StreamLookupFailures,
+	}
+}
+
 func NewPipelineConfig(confString string, req *rpc.StartEgressRequest) (*PipelineConfig, error) {
 	p := &PipelineConfig{
 		BaseConfig: BaseConfig{
@@ -186,11 +199,11 @@ func NewPipelineConfig(confString string, req *rpc.StartEgressRequest) (*Pipelin
 		return nil, err
 	}
 
-	return p, p.Update(req)
+	return p, p.Update(context.Background(), req)
 }
 
-func GetValidatedPipelineConfig(conf *ServiceConfig, req *rpc.StartEgressRequest) (*PipelineConfig, error) {
-	_, span := tracer.Start(context.Background(), "config.GetValidatedPipelineConfig")
+func GetValidatedPipelineConfig(ctx context.Context, conf *ServiceConfig, req *rpc.StartEgressRequest) (*PipelineConfig, error) {
+	ctx, span := tracer.Start(ctx, "config.GetValidatedPipelineConfig")
 	defer span.End()
 
 	p := &PipelineConfig{
@@ -200,10 +213,10 @@ func GetValidatedPipelineConfig(conf *ServiceConfig, req *rpc.StartEgressRequest
 		Live:       true,
 	}
 
-	return p, p.Update(req)
+	return p, p.Update(ctx, req)
 }
 
-func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
+func (p *PipelineConfig) Update(ctx context.Context, request *rpc.StartEgressRequest) error {
 	if request.EgressId == "" {
 		return errors.ErrInvalidInput("egressID")
 	}
@@ -295,7 +308,7 @@ func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
 		}
 
 		// output params
-		if err := p.updateEncodedOutputs(req.RoomComposite); err != nil {
+		if err := p.updateEncodedOutputs(ctx, req.RoomComposite); err != nil {
 			return err
 		}
 
@@ -342,7 +355,7 @@ func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
 		}
 
 		// output params
-		if err = p.updateEncodedOutputs(req.Web); err != nil {
+		if err = p.updateEncodedOutputs(ctx, req.Web); err != nil {
 			return err
 		}
 
@@ -379,7 +392,7 @@ func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
 		}
 
 		// output params
-		if err := p.updateEncodedOutputs(req.Participant); err != nil {
+		if err := p.updateEncodedOutputs(ctx, req.Participant); err != nil {
 			return err
 		}
 
@@ -420,7 +433,7 @@ func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
 		}
 
 		// output params
-		if err := p.updateEncodedOutputs(req.TrackComposite); err != nil {
+		if err := p.updateEncodedOutputs(ctx, req.TrackComposite); err != nil {
 			return err
 		}
 
@@ -441,7 +454,7 @@ func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
 			return errors.ErrInvalidInput("track_id")
 		}
 
-		if err := p.updateDirectOutput(req.Track); err != nil {
+		if err := p.updateDirectOutput(ctx, req.Track); err != nil {
 			return err
 		}
 
@@ -475,7 +488,7 @@ func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
 		connectionInfoRequired = ci
 
 		// output params
-		if err := p.updateOutputs(replayReq); err != nil {
+		if err := p.updateOutputs(ctx, replayReq); err != nil {
 			return err
 		}
 
@@ -512,7 +525,7 @@ func (p *PipelineConfig) Update(request *rpc.StartEgressRequest) error {
 		connectionInfoRequired = ci
 
 		// output params
-		if err := p.updateOutputs(egressReq); err != nil {
+		if err := p.updateOutputs(ctx, egressReq); err != nil {
 			return err
 		}
 
@@ -622,7 +635,7 @@ func (c *BaseConfig) TemplateSourceIsSDK(req interface {
 	GetAudioOnly() bool
 	GetCustomBaseUrl() string
 }) bool {
-	return c.UsesTemplateSDKCompositing(req.GetCustomBaseUrl()) || ShouldUseSDKSource(req)
+	return egress.UsesSDKSource(req, egress.CostOptions{TemplateSDK: c.EnableTemplateSDK})
 }
 
 func (c *BaseConfig) IsSDKSourceRequest(req *rpc.StartEgressRequest) bool {

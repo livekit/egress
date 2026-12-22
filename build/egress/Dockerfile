@@ -119,7 +119,7 @@ RUN apt-get update && \
     gstreamer1.0-plugins-base-
 
 # install chrome
-COPY --from=livekit/chrome-installer:158.0.8127.107 /chrome-installer /chrome-installer
+COPY --from=livekit/chrome-installer:159.0.8154.58 /chrome-installer /chrome-installer
 
 RUN /chrome-installer/install-chrome "$TARGETPLATFORM"
 
@@ -144,6 +144,11 @@ COPY build/egress/entrypoint.sh /
 # PulseAudio defaults to rlimit-nofile=256. Set it to a more sensible value to avoid
 # hitting a max Chrome instances bottleneck
 RUN echo "rlimit-nofile = -1" >> /etc/pulse/daemon.conf
+
+# chrome streams are resampled into the null-sink rate (pulse.SinkSampleRate in egress)
+# WARNING: never set default-sample-rate to 48000 here. Chrome would play at 48000, pulse would switch
+# each idle null-sink to 48000 (the alternate rate), and web egress recordings would drift.
+RUN echo "resample-method = soxr-vhq" >> /etc/pulse/daemon.conf
 
 # run
 USER egress

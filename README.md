@@ -108,12 +108,14 @@ psrpc: # optional gzip compression of psrpc bus payloads, see the compatibility 
     max_decompressed_size: cap on an inbound payload after decompression, 0 for unlimited
 cpu_cost: # optionally override cpu cost estimation, used when accepting or denying requests
   room_composite_cpu_cost: 3.0
+  room_composite_1080p60_cpu_cost: 4.0 # room composites at 1080p or larger above 30 fps. Defaults to room_composite_cpu_cost
   audio_room_composite_cpu_cost: 1.0
   sdk_audio_room_composite_cpu_cost: 0.5 # audio-only room composites without layout or custom_base_url (no chrome), and audio-only media egress. Defaults to audio_room_composite_cpu_cost
   sdk_audio_room_composite_memory_cost: 1.0 # memory in GB, same request types as above. Defaults to memory_cost
   web_cpu_cost: 3.0
   track_composite_cpu_cost: 2.0
   track_cpu_cost: 1.0
+  track_memory_cost: 1.0 # memory in GB, for track egress and passthrough media egress. Defaults to memory_cost
 session_limits: # optional egress duration limits - once hit, egress will end with status EGRESS_LIMIT_REACHED
   file_output_max_duration: 1h
   stream_output_max_duration: 90m

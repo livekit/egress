@@ -15,10 +15,13 @@
 package config
 
 import (
+	"context"
+	stderrors "errors"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
@@ -34,11 +37,98 @@ type StreamConfig struct {
 	destinationIDs sync.Map
 
 	twitchTemplate string
+
+	blockPrivateAddresses bool
+
+	// streams from the start request whose host lookup failed; they are never connected
+	failed     []*livekit.StreamInfo
+	failedUrls map[string]struct{}
+	lookupErr  error
+}
+
+func (o *StreamConfig) BlocksPrivateAddresses() bool {
+	return o.blockPrivateAddresses
+}
+
+// addRequestStream adds a stream from the start request. A stream whose host lookup
+// fails is kept as failed, so the request's other outputs can still start. A stream listed
+// in StreamLookupFailures is marked failed without being looked up again.
+func (p *PipelineConfig) addRequestStream(ctx context.Context, o *StreamConfig, id, rawUrl string, outputType types.OutputType) error {
+	if _, ok := o.failedUrls[rawUrl]; ok {
+		return errors.ErrInvalidInput("duplicate stream url")
+	}
+	if msg, ok := p.StreamLookupFailures[rawUrl]; ok {
+		parsed, redacted, _, err := o.ValidateUrl(rawUrl, outputType)
+		if err != nil {
+			return err
+		}
+		return o.addFailedStream(rawUrl, failedStream(id, parsed, redacted, msg))
+	}
+
+	_, err := o.AddStream(ctx, id, rawUrl, outputType)
+	if err == nil {
+		return nil
+	}
+	var lookupErr *StreamLookupError
+	if !stderrors.As(err, &lookupErr) || ctx.Err() != nil {
+		return err
+	}
+	if addErr := o.addFailedStream(rawUrl, lookupErr.Stream); addErr != nil {
+		return addErr
+	}
+	if o.lookupErr == nil {
+		o.lookupErr = err
+	}
+	if p.StreamLookupFailures == nil {
+		p.StreamLookupFailures = make(map[string]string)
+	}
+	p.StreamLookupFailures[rawUrl] = lookupErr.Stream.StreamInfo.Error
+	return nil
+}
+
+func (o *StreamConfig) addFailedStream(rawUrl string, stream *Stream) error {
+	if id := stream.StreamInfo.Id; id != "" {
+		if _, loaded := o.destinationIDs.LoadOrStore(id, struct{}{}); loaded {
+			return errors.ErrInvalidInput("duplicate stream destination id")
+		}
+	}
+	if o.failedUrls == nil {
+		o.failedUrls = make(map[string]struct{})
+	}
+	o.failedUrls[rawUrl] = struct{}{}
+	o.failed = append(o.failed, stream.StreamInfo)
+	return nil
+}
+
+// allFailed reports whether the start request listed streams and every one failed its host lookup.
+func (o *StreamConfig) allFailed() bool {
+	return len(o.failed) > 0 && o.streamCount() == 0
+}
+
+// streamCount returns the number of streams that will be connected.
+func (o *StreamConfig) streamCount() int {
+	n := 0
+	o.Streams.Range(func(_, _ any) bool {
+		n++
+		return true
+	})
+	return n
+}
+
+// streamInfos returns the info of every stream, including those that failed their host lookup.
+func (o *StreamConfig) streamInfos() []*livekit.StreamInfo {
+	infos := make([]*livekit.StreamInfo, 0, len(o.failed))
+	o.Streams.Range(func(_, s any) bool {
+		infos = append(infos, s.(*Stream).StreamInfo)
+		return true
+	})
+	return append(infos, o.failed...)
 }
 
 type Stream struct {
 	Name        string // gstreamer stream ID
 	ParsedUrl   string // parsed/validated url
+	DialUrl     string // url the sink connects to
 	RedactedUrl string // url with stream key removed
 	StreamID    string // stream ID used by rtmpconnection
 	StreamInfo  *livekit.StreamInfo
@@ -63,23 +153,31 @@ func (p *PipelineConfig) GetWebsocketConfig() *StreamConfig {
 }
 
 func (p *PipelineConfig) getStreamConfig(
+	ctx context.Context,
 	outputType types.OutputType,
 	urls []string,
 	destinations []*livekit.StreamDestination,
 ) (*StreamConfig, error) {
 	conf := &StreamConfig{
-		outputConfig: outputConfig{OutputType: outputType},
+		outputConfig:          outputConfig{OutputType: outputType},
+		blockPrivateAddresses: p.BlockPrivateStreamAddresses,
 	}
 
 	for _, rawUrl := range urls {
-		if _, err := conf.AddStream("", rawUrl, outputType); err != nil {
+		if err := p.addRequestStream(ctx, conf, "", rawUrl, outputType); err != nil {
 			return nil, err
 		}
 	}
 	for _, d := range destinations {
-		if _, err := conf.AddDestination(d, outputType); err != nil {
+		if d.Id == "" {
+			return nil, errors.ErrInvalidInput("stream destination id")
+		}
+		if err := p.addRequestStream(ctx, conf, d.Id, d.Url, outputType); err != nil {
 			return nil, err
 		}
+	}
+	if conf.allFailed() {
+		return conf, nil
 	}
 
 	switch outputType {

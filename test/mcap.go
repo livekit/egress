@@ -136,6 +136,10 @@ func verifyMCAP(t *testing.T, tc *testCase, localPath string, fileRes *livekit.F
 		case "h264":
 			require.True(t, hasNALType(video.Data, 7), "first frame on %s has no SPS", channel.Topic)
 			require.True(t, hasNALType(video.Data, 5), "first frame on %s is not an IDR", channel.Topic)
+		case "h265":
+			require.True(t, hasH265NALType(video.Data, 32), "first frame on %s has no VPS", channel.Topic)
+			require.True(t, hasH265NALType(video.Data, 33), "first frame on %s has no SPS", channel.Topic)
+			require.True(t, hasH265IRAP(video.Data), "first frame on %s is not an IRAP", channel.Topic)
 		case "av1":
 			require.True(t, hasOBUType(video.Data, 1), "first frame on %s has no sequence header", channel.Topic)
 		}
@@ -179,6 +183,26 @@ func hasNALType(annexB []byte, nalType byte) bool {
 	for _, nal := range bytes.Split(annexB, []byte{0, 0, 1}) {
 		if len(nal) > 0 && nal[0]&0x1f == nalType {
 			return true
+		}
+	}
+	return false
+}
+
+func hasH265NALType(annexB []byte, nalType byte) bool {
+	for _, nal := range bytes.Split(annexB, []byte{0, 0, 1}) {
+		if len(nal) > 0 && (nal[0]>>1)&0x3f == nalType {
+			return true
+		}
+	}
+	return false
+}
+
+func hasH265IRAP(annexB []byte) bool {
+	for _, nal := range bytes.Split(annexB, []byte{0, 0, 1}) {
+		if len(nal) > 0 {
+			if t := (nal[0] >> 1) & 0x3f; t >= 16 && t <= 21 {
+				return true
+			}
 		}
 	}
 	return false

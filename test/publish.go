@@ -43,6 +43,7 @@ var (
 		"p0": {
 			types.MimeTypeOpus: "/media-samples/livekit_avsync_p0_audio_523hz_48k.ogg",
 			types.MimeTypeH264: "/media-samples/livekit_avsync_p0_video_red_1080p25.h264",
+			types.MimeTypeH265: "/media-samples/livekit_avsync_p0_video_red_1080p25.h265",
 			types.MimeTypeVP8:  "/media-samples/livekit_avsync_p0_video_red_1080p24.vp8.ivf",
 			types.MimeTypeVP9:  "/media-samples/livekit_avsync_p0_video_red_1080p24.vp9.ivf",
 			types.MimeTypeAV1:  "/media-samples/livekit_avsync_p0_video_red_1080p24.av1.ivf",
@@ -61,6 +62,7 @@ var (
 
 	frameDurations = map[types.MimeType]time.Duration{
 		types.MimeTypeH264: time.Millisecond * 40,
+		types.MimeTypeH265: time.Millisecond * 40,
 		types.MimeTypeVP8:  time.Microsecond * 41667,
 		types.MimeTypeVP9:  time.Microsecond * 41667,
 		types.MimeTypeAV1:  time.Microsecond * 41667,

@@ -151,6 +151,7 @@ func NewMonitor(conf *config.ServiceConfig, svc Service) (*Monitor, error) {
 func (m *Monitor) validateCPUConfig() error {
 	requirements := []float64{
 		m.cpuCostConfig.RoomCompositeCpuCost,
+		m.cpuCostConfig.RoomComposite1080p60CpuCost,
 		m.cpuCostConfig.AudioRoomCompositeCpuCost,
 		m.cpuCostConfig.SDKAudioRoomCompositeCpuCost,
 		m.cpuCostConfig.WebCpuCost,
@@ -262,76 +263,8 @@ type requestCosts struct {
 // costsForRequest is the single source of truth for per-request admission costs,
 // used by both the admission check and the reservation.
 func (m *Monitor) costsForRequest(req *rpc.StartEgressRequest) requestCosts {
-	costs := requestCosts{memory: m.cpuCostConfig.MemoryCost}
-
-	setV2Costs := func(request v2Request) {
-		if template := request.GetTemplate(); template != nil {
-			costs.isWeb = !m.baseConfig.TemplateSourceIsSDK(template)
-			if template.AudioOnly {
-				if costs.isWeb {
-					costs.cpu = m.cpuCostConfig.AudioRoomCompositeCpuCost
-				} else {
-					costs.cpu = m.cpuCostConfig.SDKAudioRoomCompositeCpuCost
-					costs.memory = m.cpuCostConfig.SDKAudioRoomCompositeMemoryCost
-				}
-			} else {
-				costs.cpu = m.cpuCostConfig.RoomCompositeCpuCost
-			}
-		} else if web := request.GetWeb(); web != nil {
-			costs.isWeb = true
-			if web.AudioOnly {
-				costs.cpu = m.cpuCostConfig.AudioWebCpuCost
-			} else {
-				costs.cpu = m.cpuCostConfig.WebCpuCost
-			}
-		} else if media := request.GetMedia(); media != nil {
-			switch {
-			case request.GetPreset() == livekit.EncodingOptionsPreset_PASSTHROUGH:
-				costs.cpu = m.cpuCostConfig.TrackCpuCost
-			case media.GetVideo() == nil:
-				costs.cpu = m.cpuCostConfig.SDKAudioRoomCompositeCpuCost
-				costs.memory = m.cpuCostConfig.SDKAudioRoomCompositeMemoryCost
-			case media.GetParticipantVideo() != nil:
-				costs.cpu = m.cpuCostConfig.ParticipantCpuCost
-			default:
-				costs.cpu = m.cpuCostConfig.TrackCompositeCpuCost
-			}
-		}
-	}
-
-	switch r := req.Request.(type) {
-	case *rpc.StartEgressRequest_RoomComposite:
-		costs.isWeb = !m.baseConfig.TemplateSourceIsSDK(r.RoomComposite)
-		if r.RoomComposite.AudioOnly {
-			if costs.isWeb {
-				costs.cpu = m.cpuCostConfig.AudioRoomCompositeCpuCost
-			} else {
-				costs.cpu = m.cpuCostConfig.SDKAudioRoomCompositeCpuCost
-				costs.memory = m.cpuCostConfig.SDKAudioRoomCompositeMemoryCost
-			}
-		} else {
-			costs.cpu = m.cpuCostConfig.RoomCompositeCpuCost
-		}
-	case *rpc.StartEgressRequest_Web:
-		costs.isWeb = true
-		if r.Web.AudioOnly {
-			costs.cpu = m.cpuCostConfig.AudioWebCpuCost
-		} else {
-			costs.cpu = m.cpuCostConfig.WebCpuCost
-		}
-	case *rpc.StartEgressRequest_Participant:
-		costs.cpu = m.cpuCostConfig.ParticipantCpuCost
-	case *rpc.StartEgressRequest_TrackComposite:
-		costs.cpu = m.cpuCostConfig.TrackCompositeCpuCost
-	case *rpc.StartEgressRequest_Track:
-		costs.cpu = m.cpuCostConfig.TrackCpuCost
-	case *rpc.StartEgressRequest_Replay:
-		setV2Costs(r.Replay)
-	case *rpc.StartEgressRequest_Egress:
-		setV2Costs(r.Egress)
-	}
-
-	return costs
+	cost, _ := m.cpuCostConfig.Resolve(req, egress.CostOptions{TemplateSDK: m.baseConfig.EnableTemplateSDK})
+	return requestCosts{cpu: cost.CPU, memory: cost.Memory, isWeb: cost.Web}
 }
 
 func (m *Monitor) canAcceptWebLocked() bool {

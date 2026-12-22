@@ -17,6 +17,7 @@
 package test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -115,7 +116,7 @@ func (r *Runner) testRtmpReconnectingAtStop(t *testing.T, test *testCase) {
 	rejectRedacted, _ := utils.RedactStreamKey(rejectURL)
 
 	req := r.build(test)
-	p, err := config.GetValidatedPipelineConfig(r.ServiceConfig, req)
+	p, err := config.GetValidatedPipelineConfig(context.Background(), r.ServiceConfig, req)
 	require.NoError(t, err)
 
 	egressID := r.startEgress(t, req)

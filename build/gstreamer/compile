@@ -59,7 +59,7 @@ for repo in gstreamer libnice gst-plugins-base gst-plugins-good gst-plugins-bad 
   elif [[ $repo == "gst-plugins-good" ]]; then
     opts="$opts -D examples=disabled -D pulse=enabled -D qt5=disabled"
   elif [[ $repo == "gst-plugins-bad" ]]; then
-    opts="$opts -D gpl=enabled -D examples=disabled -D introspection=disabled -D srt=enabled"
+    opts="$opts -D gpl=enabled -D examples=disabled -D introspection=disabled -D srt=enabled -D webrtc=enabled"
   elif [[ $repo == "gst-plugins-ugly" ]]; then
     opts="$opts -D gpl=enabled"
   fi
@@ -88,3 +88,4 @@ gst-inspect-1.0
 
 gst-inspect-1.0 srtsink > /dev/null
 gst-inspect-1.0 srtsrc > /dev/null
+gst-inspect-1.0 webrtcbin > /dev/null
