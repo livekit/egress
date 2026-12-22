@@ -413,7 +413,12 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 		for _, si := range c.sinks {
 			for _, s := range si {
 				if c.eosReceived.IsBroken() || s.EOSReceived() {
-					if err := s.Close(); err != nil && c.Info.Status != livekit.EgressStatus_EGRESS_FAILED {
+					err := s.Close()
+					if err == nil && !c.IsDuplicateIdentity() {
+						// an output with nothing to upload has not reported a setup failure
+						err = s.SetupStorage()
+					}
+					if err != nil && c.Info.Status != livekit.EgressStatus_EGRESS_FAILED {
 						c.Info.SetFailed(err)
 					}
 				}
@@ -425,7 +430,7 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 }
 
 // setupStorage runs every output's storage setup without blocking, and fails the egress as soon as one fails.
-// Once EOS is sent, uploads report the failure.
+// Once EOS is sent, Run reports the failure after closing the output.
 func (c *Controller) setupStorage() {
 	for _, si := range c.sinks {
 		for _, s := range si {
