@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/frostbyte73/core"
 	"github.com/go-gst/go-glib/glib"
 	"github.com/go-gst/go-gst/gst"
 	"github.com/linkdata/deadlock"
@@ -30,6 +31,7 @@ import (
 
 const (
 	removeSourceBinTimeout = 3 * time.Second
+	drainInputTimeout      = 3 * time.Second
 )
 
 // Locking rules for Bin/StateManager (maintainer reference):
@@ -66,6 +68,7 @@ type Bin struct {
 	onInput    []InputFunc
 
 	added    bool
+	claimed  atomic.Bool              // held while the bin is reset, and for good once it is detached
 	srcs     []*Bin                   // source bins
 	elements []*gst.Element           // elements within this bin
 	queues   map[string]*gst.Element  // used with BinTypeMultiStream
@@ -326,11 +329,92 @@ func (b *Bin) probeRemoveSink(sink *Bin) {
 	// the probe fires on every buffer, event and query, on more than one thread
 	var detached atomic.Bool
 	srcGhostPad.AddProbe(gst.PadProbeTypeAllBoth, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
-		if detached.CompareAndSwap(false, true) {
-			b.detachSinkBin(sink, srcGhostPad, sinkGhostPad)
+		if detached.Load() {
+			return gst.PadProbeRemove
 		}
+		if !sink.claimed.CompareAndSwap(false, true) {
+			// a reset is in progress, detach on a later firing
+			return gst.PadProbeOK
+		}
+		detached.Store(true)
+		b.detachSinkBin(sink, srcGhostPad, sinkGhostPad)
 		return gst.PadProbeRemove
 	})
+}
+
+// ResetSinkBin restarts a sink bin, dropping its input meanwhile so that no flow return from its stopped pads reaches
+// its siblings. A bin that fails to restart is left unlinked; b must end in a tee that allows unlinked pads.
+func (b *Bin) ResetSinkBin(name string) error {
+	sink, srcGhostPad, sinkGhostPad, eosSeen := b.linkedSink(name)
+	if sink == nil || b.GetState() >= StateStopping || !sink.claimed.CompareAndSwap(false, true) {
+		return nil
+	}
+	defer sink.claimed.Store(false)
+
+	teePad := srcGhostPad.GetTarget()
+	hold := teePad.AddProbe(gst.PadProbeTypeDataDownstream, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		return gst.PadProbeDrop
+	})
+	err := restartDrained(sink, teePad)
+	if err != nil {
+		srcGhostPad.Unlink(sinkGhostPad.Pad)
+	}
+	teePad.RemoveProbe(hold)
+	if err != nil {
+		return err
+	}
+
+	if b.GetState() >= StateStopping {
+		// the pipeline may have stopped the bin before it was restarted
+		return sink.SetState(gst.StateNull)
+	}
+
+	if eosSeen.Load() {
+		// no data follows an EOS, so push an event to make the pads resend the sticky events the restart lost
+		teePad.PushEvent(gst.NewGapEvent(0, 0))
+		srcGhostPad.PushEvent(gst.NewGapEvent(0, 0))
+	}
+	return nil
+}
+
+// linkedSink returns a sink bin with the ghost pads linking it to b, or nil if it is not linked.
+func (b *Bin) linkedSink(name string) (*Bin, *gst.GhostPad, *gst.GhostPad, *atomic.Bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for _, sink := range b.sinks {
+		if sink.bin.GetName() != name {
+			continue
+		}
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+
+		srcGhostPad, sinkGhostPad := b.pads[name], sink.pads[b.bin.GetName()]
+		if srcGhostPad == nil || sinkGhostPad == nil {
+			break
+		}
+		return sink, srcGhostPad, sinkGhostPad, b.eosSeen[name]
+	}
+	return nil, nil, nil, nil
+}
+
+// restartDrained restarts sink once no push through input is in progress. New pushes must already be held.
+func restartDrained(sink *Bin, input *gst.Pad) error {
+	var drained core.Fuse
+	input.AddProbe(gst.PadProbeTypeIdle, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		drained.Break()
+		return gst.PadProbeRemove
+	})
+	select {
+	case <-drained.Watch():
+	case <-time.After(drainInputTimeout):
+		return errors.New("timed out draining sink bin input")
+	}
+
+	if err := sink.SetState(gst.StateNull); err != nil {
+		return err
+	}
+	return sink.SetState(gst.StatePlaying)
 }
 
 // detachSinkBin performs the GStreamer operations to disconnect and remove a sink bin.
