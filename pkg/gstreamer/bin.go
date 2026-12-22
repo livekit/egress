@@ -328,16 +328,11 @@ func (b *Bin) probeRemoveSink(sink *Bin) {
 	}
 
 	// the probe fires on every buffer, event and query, on more than one thread
-	var detached atomic.Bool
 	srcGhostPad.AddProbe(gst.PadProbeTypeAllBoth, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
-		if detached.Load() {
-			return gst.PadProbeRemove
-		}
 		if !sink.claimed.CompareAndSwap(false, true) {
 			// a reset is in progress, detach on a later firing
 			return gst.PadProbeOK
 		}
-		detached.Store(true)
 		b.detachSinkBin(sink, srcGhostPad, sinkGhostPad)
 		return gst.PadProbeRemove
 	})
