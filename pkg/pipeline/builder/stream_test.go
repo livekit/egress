@@ -137,14 +137,14 @@ func TestApplyLiveness_RealProgressResetsRetryBudget(t *testing.T) {
 	now := time.Date(2026, 5, 31, 12, 0, 0, 0, time.UTC)
 
 	s := &Stream{}
-	s.lastProgressAt = now.Add(-10 * time.Second)
+	s.lastProgressAt.Store(now.Add(-10 * time.Second))
 	s.disconnectedAt.Store(now.Add(-5 * time.Second))
 	s.reconnections.Store(3)
 
 	s.applyLiveness(50_000, now)
 
 	require.Equal(t, int64(50_000), s.lastOutBytesTotal)
-	require.Equal(t, now.UnixNano(), s.lastProgressAt.UnixNano())
+	require.Equal(t, now.UnixNano(), s.lastProgressAt.Load().UnixNano())
 	require.True(t, s.disconnectedAt.Load().IsZero(), "disconnectedAt should be cleared")
 	require.Equal(t, int32(0), s.reconnections.Load(), "reconnections should be reset")
 	require.True(t, s.monitorObservedProgress.Load(), "real progress must set the observed-progress flag")
@@ -155,7 +155,7 @@ func TestApplyLiveness_HandshakeBytesDoNotResetRetryBudget(t *testing.T) {
 	now := time.Date(2026, 5, 31, 12, 0, 0, 0, time.UTC)
 
 	s := &Stream{}
-	s.lastProgressAt = now.Add(-10 * time.Second)
+	s.lastProgressAt.Store(now.Add(-10 * time.Second))
 	disconnected := now.Add(-5 * time.Second)
 	s.disconnectedAt.Store(disconnected)
 	s.reconnections.Store(3)
@@ -178,14 +178,14 @@ func TestApplyLiveness_StatsResetDoesNotExtendClock(t *testing.T) {
 
 	s := &Stream{}
 	originalProgressAt := now.Add(-20 * time.Second)
-	s.lastProgressAt = originalProgressAt
+	s.lastProgressAt.Store(originalProgressAt)
 	s.lastOutBytesTotal = 50_000
 
 	// Simulate SetState(NULL) clearing the sink stats.
 	s.applyLiveness(0, now)
 
 	require.Equal(t, int64(0), s.lastOutBytesTotal, "baseline must follow the reset")
-	require.Equal(t, originalProgressAt.UnixNano(), s.lastProgressAt.UnixNano(),
+	require.Equal(t, originalProgressAt.UnixNano(), s.lastProgressAt.Load().UnixNano(),
 		"lastProgressAt must not advance on a stats reset")
 	require.False(t, s.livenessFailed.Load())
 }
@@ -200,7 +200,7 @@ func TestApplyLiveness_ObservedProgressIsSticky(t *testing.T) {
 	now := time.Date(2026, 5, 31, 12, 0, 0, 0, time.UTC)
 
 	s := &Stream{}
-	s.lastProgressAt = now.Add(-1 * time.Second)
+	s.lastProgressAt.Store(now.Add(-1 * time.Second))
 
 	// Tick 1 — real growth → flag set.
 	s.applyLiveness(100_000, now)
@@ -215,4 +215,74 @@ func TestApplyLiveness_ObservedProgressIsSticky(t *testing.T) {
 	s.applyLiveness(0, now.Add(10*time.Second))
 	require.True(t, s.monitorObservedProgress.Load(),
 		"monitorObservedProgress must survive a stats reset")
+}
+
+// The delivery check follows the state the liveness monitor and Reset keep: a stream is delivery-stalled from its
+// disconnect until real progress resumes, and from its last progress once it has written nothing for silentAfter.
+func TestDeliveryStalled(t *testing.T) {
+	start := time.Date(2026, 5, 31, 12, 0, 0, 0, time.UTC)
+	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
+
+	// newStream is a stream whose monitor started at start and polls every 5 seconds.
+	newStream := func() *Stream {
+		s := &Stream{}
+		s.lastProgressAt.Store(start)
+		return s
+	}
+	requireDelivering := func(t *testing.T, s *Stream, now time.Time) {
+		t.Helper()
+		since, reason := s.DeliveryStalled(now)
+		require.True(t, since.IsZero(), "stalled since %s: %s", since, reason)
+		require.Empty(t, reason)
+	}
+
+	t.Run("startup before the first progress is never silent", func(t *testing.T) {
+		s := newStream()
+		requireDelivering(t, s, at(11))
+
+		// connected, sending only chunk and control traffic
+		for sec, total := 5, int64(300); sec <= 25; sec, total = sec+5, total+300 {
+			s.applyLiveness(total, at(sec))
+			requireDelivering(t, s, at(sec+1))
+		}
+	})
+
+	t.Run("silent from the last progress once nothing is written for 10 seconds", func(t *testing.T) {
+		s := newStream()
+		s.applyLiveness(50_000, at(5))
+		s.applyLiveness(100_000, at(10))
+		requireDelivering(t, s, at(11))
+
+		s.applyLiveness(100_000, at(15))
+		requireDelivering(t, s, at(20))
+
+		s.applyLiveness(100_000, at(20))
+		since, reason := s.DeliveryStalled(at(21))
+		require.Equal(t, at(10), since, "measured from the last progress")
+		require.Equal(t, "silent", reason)
+
+		s.applyLiveness(150_000, at(25))
+		requireDelivering(t, s, at(26))
+	})
+
+	t.Run("disconnected from the reset until real progress resumes", func(t *testing.T) {
+		s := newStream()
+		s.applyLiveness(50_000, at(5))
+
+		// Reset stamps the disconnect and cycles the sink, which clears its stats
+		s.disconnectedAt.Store(at(7))
+		since, reason := s.DeliveryStalled(at(8))
+		require.Equal(t, at(7), since)
+		require.Equal(t, "disconnected", reason)
+
+		s.applyLiveness(0, at(10))
+		s.applyLiveness(300, at(15))
+		s.applyLiveness(600, at(20))
+		since, reason = s.DeliveryStalled(at(21))
+		require.Equal(t, at(7), since, "a reconnect attempt's control traffic is not delivery")
+		require.Equal(t, "disconnected", reason, "the disconnect outranks the silence it causes")
+
+		s.applyLiveness(60_000, at(25))
+		requireDelivering(t, s, at(26))
+	})
 }
