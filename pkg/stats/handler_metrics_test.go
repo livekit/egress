@@ -121,6 +121,59 @@ func TestHandlerMonitor_ExportsProductionWatchdog(t *testing.T) {
 	require.Equal(t, labels, labelMap(hist.Metric[0]))
 }
 
+// The delivery stall pair, histogram and downtime carry type and output_kind
+// like the production ones, so stream and segment downtime stay apart.
+func TestHandlerMonitor_ExportsDeliveryWatchdog(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := newHandlerMonitor("node", "cluster", reg)
+
+	m.DeliveryStallStarted("room_composite", "stream")
+	m.DeliveryStallStarted("room_composite", "stream")
+	m.DeliveryStallEnded("room_composite", "stream", 12*time.Second)
+	m.DeliveryDowntime("room_composite", "stream", 2*time.Second)
+	m.DeliveryDowntime("room_composite", "stream", 2500*time.Millisecond)
+	m.DeliveryDowntime("room_composite", "segments", 4*time.Second)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	byName := map[string]*dto.MetricFamily{}
+	for _, f := range FilterHandlerFamilies(families) {
+		byName[f.GetName()] = f
+	}
+	labels := map[string]string{
+		"node_id": "node", "cluster_id": "cluster", "type": "room_composite", "output_kind": "stream",
+	}
+
+	for name, want := range map[string]float64{
+		"livekit_egress_delivery_stalls_total":     2,
+		"livekit_egress_delivery_stall_ends_total": 1,
+	} {
+		f, ok := byName[name]
+		require.True(t, ok, name)
+		require.Len(t, f.Metric, 1)
+		require.Equal(t, want, f.Metric[0].Counter.GetValue(), name)
+		require.Equal(t, labels, labelMap(f.Metric[0]), name)
+	}
+
+	hist, ok := byName["livekit_egress_delivery_stall_seconds"]
+	require.True(t, ok)
+	require.Len(t, hist.Metric, 1)
+	require.Equal(t, uint64(1), hist.Metric[0].Histogram.GetSampleCount())
+	require.Equal(t, 12.0, hist.Metric[0].Histogram.GetSampleSum())
+	require.Equal(t, labels, labelMap(hist.Metric[0]))
+
+	downtime, ok := byName["livekit_egress_stream_downtime_seconds_total"]
+	require.True(t, ok)
+	byKind := map[string]float64{}
+	for _, metric := range downtime.Metric {
+		got := labelMap(metric)
+		byKind[got["output_kind"]] = metric.Counter.GetValue()
+		got["output_kind"] = "stream"
+		require.Equal(t, labels, got)
+	}
+	require.Equal(t, map[string]float64{"stream": 4.5, "segments": 4}, byKind)
+}
+
 func labelMap(m *dto.Metric) map[string]string {
 	out := make(map[string]string, len(m.Label))
 	for _, l := range m.Label {
