@@ -350,7 +350,13 @@ func (b *Bin) ResetSinkBin(name string) error {
 	if sink == nil || b.GetState() >= StateStopping || !sink.claimed.CompareAndSwap(false, true) {
 		return nil
 	}
-	defer sink.claimed.Store(false)
+	defer func() {
+		sink.claimed.Store(false)
+		if eosSeen.Load() {
+			// a removal requested meanwhile detaches on the next event, and none follows an EOS
+			go srcGhostPad.PushEvent(gst.NewGapEvent(0, 0))
+		}
+	}()
 
 	teePad := srcGhostPad.GetTarget()
 	hold := teePad.AddProbe(gst.PadProbeTypeDataDownstream, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {

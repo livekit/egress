@@ -135,9 +135,38 @@ func (f *resetFixture) requireEOS(t *testing.T) {
 	}
 }
 
+// startReset returns once a reset of the target is in progress. Its result is sent to the channel.
+func (f *resetFixture) startReset(t *testing.T) <-chan error {
+	t.Helper()
+
+	reset := make(chan error, 1)
+	go func() { reset <- f.parent.ResetSinkBin(resetTarget) }()
+	require.Eventually(t, f.target.claimed.Load, 5*time.Second, time.Microsecond, "reset did not start")
+	return reset
+}
+
 func (f *resetFixture) targetInPipeline() bool {
 	_, err := f.pipeline.bin.GetElementByName(resetTarget)
 	return err == nil
+}
+
+func (f *resetFixture) requireRemoved(t *testing.T) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		return !f.targetInPipeline() && f.target.bin.GetCurrentState() == gst.StateNull
+	}, 5*time.Second, time.Millisecond, "sink bin not removed")
+}
+
+// newUnrestartableSink returns a sink that runs, and fails to start again once breakSink is called.
+func newUnrestartableSink(t *testing.T) (sink *gst.Element, breakSink func()) {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "out")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	sink = newTestSink(t, "filesink")
+	require.NoError(t, sink.SetProperty("location", filepath.Join(dir, "audio")))
+	return sink, func() { require.NoError(t, os.RemoveAll(dir)) }
 }
 
 // An EOS queued in the sink bin when it is reset is lost with the queue, and has to be delivered again.
@@ -156,20 +185,13 @@ func TestEOSDuringSinkBinReset(t *testing.T) {
 	gst.Init(nil)
 	f := newResetFixture(t, newSlowElement(t, time.Second), newTestSink(t, "fakesink"))
 
-	var reset core.Fuse
-	var resetErr error
-	go func() {
-		resetErr = f.parent.ResetSinkBin(resetTarget)
-		reset.Break()
-	}()
-	require.Eventually(t, f.target.claimed.Load, 5*time.Second, time.Microsecond, "reset did not start")
+	reset := f.startReset(t)
 	f.requireFlow(t)
 
 	f.sendEOS(t)
-	require.False(t, reset.IsBroken(), "precondition: the reset is still in progress")
+	require.Empty(t, reset, "precondition: the reset is still in progress")
 
-	<-reset.Watch()
-	require.NoError(t, resetErr)
+	require.NoError(t, <-reset)
 	f.requireEOS(t)
 }
 
@@ -204,38 +226,101 @@ func TestRemoveSinkBinDuringReset(t *testing.T) {
 	gst.Init(nil)
 	f := newResetFixture(t, newSlowElement(t, time.Second), newTestSink(t, "fakesink"))
 
-	var reset core.Fuse
-	var resetErr error
-	go func() {
-		resetErr = f.parent.ResetSinkBin(resetTarget)
-		reset.Break()
-	}()
-	require.Eventually(t, f.target.claimed.Load, 5*time.Second, time.Microsecond, "reset did not start")
+	reset := f.startReset(t)
 
 	require.NoError(t, f.parent.RemoveSinkBin(resetTarget))
 	f.requireFlow(t)
-	require.False(t, reset.IsBroken(), "precondition: the reset is still in progress")
+	require.Empty(t, reset, "precondition: the reset is still in progress")
 	require.True(t, f.targetInPipeline(), "sink bin detached during its reset")
 
-	<-reset.Watch()
-	require.NoError(t, resetErr)
-	require.Eventually(t, func() bool {
-		return !f.targetInPipeline() && f.target.bin.GetCurrentState() == gst.StateNull
-	}, 5*time.Second, time.Millisecond, "sink bin not removed after its reset")
+	require.NoError(t, <-reset)
+	f.requireRemoved(t)
 	f.requireFlow(t)
+}
+
+// Nothing follows an EOS to trigger a removal that waits for a reset, and the pipeline must finish without the sink bin.
+func TestRemoveSinkBinWithEOSDuringReset(t *testing.T) {
+	gst.Init(nil)
+
+	run := func(t *testing.T, sink *gst.Element, duringReset func()) error {
+		f := newResetFixture(t, newSlowElement(t, time.Second), sink)
+		reset := f.startReset(t)
+		duringReset()
+		require.NoError(t, f.parent.RemoveSinkBin(resetTarget))
+		f.sendEOS(t)
+		require.Empty(t, reset, "precondition: the reset is still in progress")
+
+		err := <-reset
+		f.requireRemoved(t)
+		f.requireEOS(t)
+		return err
+	}
+
+	t.Run("sink finishes", func(t *testing.T) {
+		require.NoError(t, run(t, newTestSink(t, "fakesink"), func() {}))
+	})
+	t.Run("sink never finishes", func(t *testing.T) {
+		sink := newTestSink(t, "fakesink")
+		sink.GetStaticPad("sink").AddProbe(gst.PadProbeTypeEventDownstream, func(_ *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+			if event := info.GetEvent(); event != nil && event.Type() == gst.EventTypeEOS {
+				return gst.PadProbeDrop
+			}
+			return gst.PadProbeOK
+		})
+		require.NoError(t, run(t, sink, func() {}))
+	})
+	t.Run("sink fails to restart", func(t *testing.T) {
+		sink, breakSink := newUnrestartableSink(t)
+		require.Error(t, run(t, sink, breakSink))
+	})
+}
+
+// A removal that waits for a reset does not run on the caller of the reset, which it could hold for as long as the sink
+// bin takes to stop.
+func TestResetSinkBinDoesNotWaitForRemoval(t *testing.T) {
+	gst.Init(nil)
+	f := newResetFixture(t, newSlowElement(t, time.Second), newTestSink(t, "fakesink"))
+
+	var detaching, release core.Fuse
+	defer release.Break()
+	f.parent.mu.Lock()
+	srcGhostPad := f.parent.pads[resetTarget]
+	f.parent.mu.Unlock()
+	_, err := srcGhostPad.Connect("unlinked", func(_, _ any) {
+		detaching.Break()
+		<-release.Watch()
+	})
+	require.NoError(t, err)
+
+	reset := f.startReset(t)
+	require.NoError(t, f.parent.RemoveSinkBin(resetTarget))
+	f.sendEOS(t)
+	require.Empty(t, reset, "precondition: the reset is still in progress")
+
+	select {
+	case err = <-reset:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reset waits for the removal")
+	}
+	select {
+	case <-detaching.Watch():
+	case <-time.After(5 * time.Second):
+		t.Fatal("sink bin not detached")
+	}
+	release.Break()
+	f.requireRemoved(t)
+	f.requireEOS(t)
 }
 
 // A sink bin that cannot restart reports an error, leaves its sibling running and can still be removed.
 func TestResetSinkBinFailure(t *testing.T) {
 	gst.Init(nil)
 
-	dir := filepath.Join(t.TempDir(), "out")
-	require.NoError(t, os.Mkdir(dir, 0o755))
-	fileSink := newTestSink(t, "filesink")
-	require.NoError(t, fileSink.SetProperty("location", filepath.Join(dir, "audio")))
-	f := newResetFixture(t, fileSink)
+	sink, breakSink := newUnrestartableSink(t)
+	f := newResetFixture(t, sink)
 
-	require.NoError(t, os.RemoveAll(dir))
+	breakSink()
 	require.Error(t, f.parent.ResetSinkBin(resetTarget))
 	f.requireFlow(t)
 
