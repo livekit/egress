@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/atomic"
@@ -40,11 +41,9 @@ const (
 )
 
 type Uploader struct {
-	// primary, backup and setupErr are written before ready closes, and read only after.
-	ready    chan struct{}
-	primary  *store
-	backup   *store
-	setupErr error
+	setup   func() error
+	primary *store // set by setup
+	backup  *store // set by setup
 
 	primaryFailed   atomic.Bool
 	disabled        atomic.Bool
@@ -65,39 +64,38 @@ type store struct {
 	hasCustomEndpoint bool
 }
 
-// New returns without waiting for storage setup, which can block on the network.
-// Uploads wait for it, and WaitForStorage reports its result.
+// New does not create the storage clients, which can block on the network. SetupStorage does.
 func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, storageObserver config.StorageObserver, info *livekit.EgressInfo) *Uploader {
 	u := &Uploader{
-		ready:           make(chan struct{}),
 		info:            info,
 		monitor:         monitor,
 		storageObserver: storageObserver,
 	}
-	go u.setup(primary, backup)
+	u.setup = sync.OnceValue(func() error { return u.createStores(primary, backup) })
 	return u
 }
 
-func (u *Uploader) setup(primary, backup *config.StorageConfig) {
-	defer close(u.ready)
-
-	u.primary, u.setupErr = getUploader(primary)
-	if u.setupErr != nil || backup == nil {
-		return
-	}
-
-	b, err := getUploader(backup)
-	if err != nil {
-		logger.Errorw("failed to create backup uploader", err)
-		return
-	}
-	u.backup = b
+// SetupStorage creates the storage clients on the first call. Every call waits for that one and returns its result.
+func (u *Uploader) SetupStorage() error {
+	return u.setup()
 }
 
-// WaitForStorage blocks until storage setup finishes, and returns its error.
-func (u *Uploader) WaitForStorage() error {
-	<-u.ready
-	return u.setupErr
+func (u *Uploader) createStores(primary, backup *config.StorageConfig) error {
+	p, err := getUploader(primary)
+	if err != nil {
+		return err
+	}
+	u.primary = p
+
+	if backup != nil {
+		b, err := getUploader(backup)
+		if err != nil {
+			logger.Errorw("failed to create backup uploader", err)
+		} else {
+			u.backup = b
+		}
+	}
+	return nil
 }
 
 func getUploader(conf *config.StorageConfig) (*store, error) {
@@ -173,7 +171,7 @@ func (u *Uploader) UploadWithDestination(
 		return "", 0, false, nil
 	}
 
-	if err := u.WaitForStorage(); err != nil {
+	if err := u.SetupStorage(); err != nil {
 		return "", 0, false, err
 	}
 

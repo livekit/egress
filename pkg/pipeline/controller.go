@@ -337,7 +337,7 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 	// close when room ends
 	go c.watchEndRecording(ctx)
 
-	c.watchStorageSetup()
+	c.setupStorage()
 
 	// wait until room is ready
 	start := c.src.StartRecording()
@@ -424,12 +424,13 @@ func (c *Controller) Run(ctx context.Context) *livekit.EgressInfo {
 	return c.Info
 }
 
-// watchStorageSetup fails the egress as soon as an output's storage setup does. Once EOS is sent, uploads report it.
-func (c *Controller) watchStorageSetup() {
+// setupStorage runs every output's storage setup without blocking, and fails the egress as soon as one fails.
+// Once EOS is sent, uploads report the failure.
+func (c *Controller) setupStorage() {
 	for _, si := range c.sinks {
 		for _, s := range si {
 			go func() {
-				if err := s.WaitForStorage(); err != nil && !c.eosSent.IsBroken() {
+				if err := s.SetupStorage(); err != nil && !c.eosSent.IsBroken() {
 					c.OnError(err)
 				}
 			}()

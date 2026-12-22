@@ -33,7 +33,7 @@ type Sink interface {
 	Close() error
 	UploadManifest(string) (string, bool, error)
 	DisableUploads()
-	WaitForStorage() error
+	SetupStorage() error
 }
 
 type base struct {
