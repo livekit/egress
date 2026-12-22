@@ -57,7 +57,7 @@ var runRequestType = map[types.RequestType]uint{
 // requestFlag returns the request group a test case belongs to.
 func requestFlag(test *testCase) uint {
 	if test.requestType == types.RequestTypeMedia {
-		mcap := test.fileOptions != nil && test.fileOptions.fileType == livekit.EncodedFileType_MCAP
+		mcap := test.fileOptions != nil && test.fileType == livekit.EncodedFileType_MCAP
 		if mcap || test.passthrough {
 			return runMCAPPassthrough
 		}
