@@ -16,6 +16,7 @@ package gstreamer
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -360,7 +361,11 @@ func (b *Bin) ResetSinkBin(name string) error {
 		sink.claimed.Store(false)
 		if eosSeen.Load() {
 			// a removal requested meanwhile detaches on the next event, and none follows an EOS
-			go srcGhostPad.PushEvent(gst.NewGapEvent(0, 0))
+			go func() {
+				srcGhostPad.PushEvent(gst.NewGapEvent(0, 0))
+				// the detach drops every other reference to the pad while the push is still using it
+				runtime.KeepAlive(srcGhostPad)
+			}()
 		}
 	}()
 
