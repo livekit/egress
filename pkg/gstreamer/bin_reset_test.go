@@ -169,6 +169,36 @@ func newUnrestartableSink(t *testing.T) (sink *gst.Element, breakSink func()) {
 	return sink, func() { require.NoError(t, os.RemoveAll(dir)) }
 }
 
+// A sink bin that is reset starts again, and takes its input again.
+func TestResetSinkBinResumesOutput(t *testing.T) {
+	gst.Init(nil)
+
+	sink := newTestSink(t, "fakesink")
+	var delivered, starts atomic.Int64
+	sinkPad := sink.GetStaticPad("sink")
+	sinkPad.AddProbe(gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		delivered.Inc()
+		return gst.PadProbeOK
+	})
+	sinkPad.AddProbe(gst.PadProbeTypeEventDownstream, func(_ *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		if event := info.GetEvent(); event != nil && event.Type() == gst.EventTypeStreamStart {
+			starts.Inc()
+		}
+		return gst.PadProbeOK
+	})
+	f := newResetFixture(t, sink)
+
+	for i := range 3 {
+		require.NoError(t, f.parent.ResetSinkBin(resetTarget))
+
+		seen := delivered.Load()
+		require.Eventually(t, func() bool { return delivered.Load() > seen+10 }, 5*time.Second, time.Millisecond,
+			"sink bin receives no data after reset %d", i+1)
+		// a sink that starts is sent the stream start
+		require.EqualValues(t, i+2, starts.Load(), "sink bin not restarted by reset %d", i+1)
+	}
+}
+
 // An EOS queued in the sink bin when it is reset is lost with the queue, and has to be delivered again.
 func TestResetSinkBinRedeliversEOS(t *testing.T) {
 	gst.Init(nil)
