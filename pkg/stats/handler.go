@@ -42,6 +42,18 @@ func FilterHandlerFamilies(in []*dto.MetricFamily) []*dto.MetricFamily {
 	return out
 }
 
+// CounterPair names a counter of starts and the counter of their ends; the difference is the number open now.
+type CounterPair struct {
+	Starts, Ends string
+}
+
+// HandlerCounterPairs lists the pairs a handler exports.
+var HandlerCounterPairs = []CounterPair{
+	{HandlerMetricPrefix + "destinations_attached_total", HandlerMetricPrefix + "destinations_detached_total"},
+	{HandlerMetricPrefix + "production_stalls_total", HandlerMetricPrefix + "production_stall_ends_total"},
+	{HandlerMetricPrefix + "delivery_stalls_total", HandlerMetricPrefix + "delivery_stall_ends_total"},
+}
+
 type HandlerMonitor struct {
 	uploadsCounter       *prometheus.CounterVec
 	uploadsResponseTime  *prometheus.HistogramVec
@@ -53,6 +65,10 @@ type HandlerMonitor struct {
 	productionStalls     *prometheus.CounterVec
 	productionStallEnds  *prometheus.CounterVec
 	productionStallTime  *prometheus.HistogramVec
+	deliveryStalls       *prometheus.CounterVec
+	deliveryStallEnds    *prometheus.CounterVec
+	deliveryStallTime    *prometheus.HistogramVec
+	streamDowntime       *prometheus.CounterVec
 }
 
 func NewHandlerMonitor(nodeID, clusterID string) *HandlerMonitor {
@@ -149,6 +165,39 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		ConstLabels: constantLabels,
 	}, destinationLabels)
 
+	m.deliveryStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "delivery_stalls_total",
+		Help:        "Number of times media the pipeline produced stopped reaching a destination on time: a stream disconnected or silent, or segment uploads behind; minus delivery_stall_ends_total is the number delivery-stalled now.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.deliveryStallEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "delivery_stall_ends_total",
+		Help:        "Number of delivery stalls that ended, by recovery, by a production stall taking over or by the destination going away.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.deliveryStallTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "delivery_stall_seconds",
+		Help:        "Duration of ended delivery stalls in seconds; time inside a production stall is not included.",
+		Buckets:     []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800},
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.streamDowntime = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "stream_downtime_seconds_total",
+		Help:        "Seconds destinations spent delivery-stalled, added while each stall is open.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
 	m.uploadsCounter = registerCollector(reg, m.uploadsCounter)
 	m.uploadsResponseTime = registerCollector(reg, m.uploadsResponseTime)
 	m.backupCounter = registerCollector(reg, m.backupCounter)
@@ -159,6 +208,10 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 	m.productionStalls = registerCollector(reg, m.productionStalls)
 	m.productionStallEnds = registerCollector(reg, m.productionStallEnds)
 	m.productionStallTime = registerCollector(reg, m.productionStallTime)
+	m.deliveryStalls = registerCollector(reg, m.deliveryStalls)
+	m.deliveryStallEnds = registerCollector(reg, m.deliveryStallEnds)
+	m.deliveryStallTime = registerCollector(reg, m.deliveryStallTime)
+	m.streamDowntime = registerCollector(reg, m.streamDowntime)
 
 	return m
 }
@@ -203,6 +256,21 @@ func (m *HandlerMonitor) ProductionStallEnded(requestType, outputKind string, st
 	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
 	m.productionStallEnds.With(labels).Inc()
 	m.productionStallTime.With(labels).Observe(stalledFor.Seconds())
+}
+
+func (m *HandlerMonitor) DeliveryStallStarted(requestType, outputKind string) {
+	m.deliveryStalls.With(prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}).Inc()
+}
+
+func (m *HandlerMonitor) DeliveryStallEnded(requestType, outputKind string, stalledFor time.Duration) {
+	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
+	m.deliveryStallEnds.With(labels).Inc()
+	m.deliveryStallTime.With(labels).Observe(stalledFor.Seconds())
+}
+
+func (m *HandlerMonitor) DeliveryDowntime(requestType, outputKind string, downtime time.Duration) {
+	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
+	m.streamDowntime.With(labels).Add(downtime.Seconds())
 }
 
 func (m *HandlerMonitor) RegisterSegmentsChannelSizeGauge(nodeID, clusterID, egressID string, channelSizeFunction func() float64) {

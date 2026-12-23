@@ -32,6 +32,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
+	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/protocol/logger"
 	"go.opentelemetry.io/otel"
 )
@@ -132,13 +133,44 @@ func (s *MetricsService) mergeInAccumulatorLocked(egressID string) {
 		return
 	}
 
-	merged, err := mergeFamilies(append(s.endedAccumulator, metrics...))
+	merged, err := mergeFamilies(slices.Concat(s.endedAccumulator, metrics, missingEnds(metrics)))
 	if err != nil {
 		logger.Errorw("dropping ended-handler metrics due to accumulator merge error",
 			err, "egressID", egressID)
 		return
 	}
 	s.endedAccumulator = merged
+}
+
+// missingEnds returns the ends a finished handler did not report, one for each start still open.
+func missingEnds(in []*dto.MetricFamily) []*dto.MetricFamily {
+	byName := make(map[string]*dto.MetricFamily, len(in))
+	for _, f := range in {
+		byName[f.GetName()] = f
+	}
+
+	var out []*dto.MetricFamily
+	for _, pair := range stats.HandlerCounterPairs {
+		ended := make(map[string]float64)
+		for _, m := range byName[pair.Ends].GetMetric() {
+			ended[labelSetKey(m.Label)] = m.Counter.GetValue()
+		}
+
+		var missing []*dto.Metric
+		for _, m := range byName[pair.Starts].GetMetric() {
+			if open := m.Counter.GetValue() - ended[labelSetKey(m.Label)]; open > 0 {
+				missing = append(missing, &dto.Metric{Label: m.Label, Counter: &dto.Counter{Value: &open}})
+			}
+		}
+		if len(missing) > 0 {
+			out = append(out, &dto.MetricFamily{
+				Name:   &pair.Ends,
+				Type:   metricTypePtr(dto.MetricType_COUNTER),
+				Metric: missing,
+			})
+		}
+	}
+	return out
 }
 
 // splitForAccumulator routes gauges and any metric carrying egress_id to

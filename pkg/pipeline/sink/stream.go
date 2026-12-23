@@ -118,6 +118,9 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 		return err
 	}
 	watch := watchInput(s.wd, ss.Bin, types.EgressTypeStream, stream.Name)
+	if s.bin.OutputType == types.OutputTypeRTMP {
+		watch.WatchDelivery(ss.DeliveryStalled)
+	}
 
 	s.mu.Lock()
 	s.streams[stream.Name] = ss
