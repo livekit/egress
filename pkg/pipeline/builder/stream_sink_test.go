@@ -19,12 +19,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/frostbyte73/core"
 	"github.com/go-gst/go-gst/gst"
+	"github.com/linkdata/deadlock"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
@@ -219,7 +219,7 @@ func closedRTMPUrl(t *testing.T) string {
 type rtmpTestServer struct {
 	listener net.Listener
 
-	mu         sync.Mutex
+	mu         deadlock.Mutex
 	publishers []*rtmpTestPublisher
 }
 
