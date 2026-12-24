@@ -32,6 +32,7 @@ import (
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/ipc"
 	"github.com/livekit/egress/pkg/pipeline/source"
+	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/rpc"
@@ -499,6 +500,7 @@ func TestConcurrentUpdatesStayInOrder(t *testing.T) {
 			Outputs: map[types.EgressType][]config.OutputConfig{types.EgressTypeStream: {streams}},
 		},
 		ipcServiceClient: client,
+		monitor:          stats.NewHandlerMonitor(t.Name(), ""),
 	}
 
 	go c.updateStreamStartTime(streamID)

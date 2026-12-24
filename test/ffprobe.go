@@ -330,6 +330,8 @@ const (
 	// Held frames further apart than this belong to separate stretches. One frame
 	// interval is 33ms at 30fps and 42ms at 24fps.
 	frozenRunGap = 50 * time.Millisecond
+	// A web page has no publisher to wait for, so only the page load is excused.
+	webWarmup = time.Second
 )
 
 // frameGapAllowance returns the largest gap this test can legitimately produce.
@@ -376,17 +378,20 @@ func verifyFrameContinuity(t *testing.T, in string, tc *testCase, align *recordi
 	require.LessOrEqual(t, worst, allowance,
 		"%s of video missing at %.3fs, the timeline should be continuous", worst, worstAt)
 
-	verifyNoFreeze(t, in, allowance, freezeExcusals(tc.plan, align))
+	verifyNoFreeze(t, in, allowance, tc.requestType != types.RequestTypeWeb, freezeExcusals(tc, align))
 }
 
 // freezeExcusals returns the file-time spans where held frames are expected: warmup and speaker switches
-func freezeExcusals(plan *Plan, align *recordingAlignment) []timeSpan {
+func freezeExcusals(tc *testCase, align *recordingAlignment) []timeSpan {
+	if tc.requestType == types.RequestTypeWeb {
+		return []timeSpan{{0, webWarmup.Seconds()}}
+	}
 	if align == nil {
 		return []timeSpan{{0, publishSettling.Seconds()}}
 	}
 	toFile := func(planPTS time.Duration) float64 { return (planPTS - align.lag).Seconds() }
 	spans := []timeSpan{{0, toFile(time.Duration(align.intLag)*time.Second + publishSettling)}}
-	for _, p := range plan.publishers {
+	for _, p := range tc.plan.publishers {
 		for _, e := range p.audio {
 			if e.kind == eventMute || e.kind == eventUnmute {
 				spans = append(spans, timeSpan{toFile(e.pts), toFile(e.pts + stageSwitchGrace)})
@@ -505,13 +510,17 @@ type timeSpan struct{ start, end float64 }
 // A hole that videorate pads with duplicates keeps the timeline continuous, so
 // the gap check cannot see it. Both are the same lost stretch, so they share an
 // allowance.
-func verifyNoFreeze(t *testing.T, in string, allowance time.Duration, excused []timeSpan) {
+func verifyNoFreeze(t *testing.T, in string, allowance time.Duration, hasFiller bool, excused []timeSpan) {
 	t.Helper()
 
 	held, err := ffmpegHeldFrameTimes(in)
 	require.NoError(t, err)
-	black, err := ffmpegBlackSpans(in)
-	require.NoError(t, err)
+	// Without a filler, black is page content and a freeze can hide in it.
+	var black []timeSpan
+	if hasFiller {
+		black, err = ffmpegBlackSpans(in)
+		require.NoError(t, err)
+	}
 
 	// The filler is a still image and so is held by definition. Discard those
 	// frames before merging, or one run spans the filler and what follows it.
