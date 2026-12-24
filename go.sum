@@ -270,8 +270,8 @@ github.com/lithammer/shortuuid/v4 v4.3.0 h1:XRr80OYPOlqxgnCv2/iuElkl/ZtXtPtLKk2A
 github.com/lithammer/shortuuid/v4 v4.3.0/go.mod h1:D5noHZ2oFw/YaKCfGy0YxyE7M0wMbezmMjPdhyEFe6Y=
 github.com/livekit/go-rtmp v0.0.0-20261019042323-a9bd9ffaba6f h1:igbuTeDot+LQjDOIdYcPChMlwXEU7kutNsfxUwYGOo8=
 github.com/livekit/go-rtmp v0.0.0-20261019042323-a9bd9ffaba6f/go.mod h1:IAjKY5+PtlxtGZr6czNviPUhqj+h/Jf6MOUVX351W+8=
-github.com/livekit/gst-go v0.0.0-20261015120717-e0fc4e6af2ac h1:CaX3/bqcpcj39BCzymYexShY7EPoqvhXeKt0o+f5JwM=
-github.com/livekit/gst-go v0.0.0-20261015120717-e0fc4e6af2ac/go.mod h1:pyCgY9XFSG0CAnJzoJ84R5XWn8rEj849EYJOwnAdB8k=
+github.com/livekit/gst-go v0.0.0-20261221224855-6d5b975d68af h1:IM6ho0JLwsuWQT9Re7FZruB06fiHPxoT1gEBN9zoCAQ=
+github.com/livekit/gst-go v0.0.0-20261221224855-6d5b975d68af/go.mod h1:pyCgY9XFSG0CAnJzoJ84R5XWn8rEj849EYJOwnAdB8k=
 github.com/livekit/ice/v4 v4.4.8-warp.2 h1:CED3dys57JySsNmKrPFAwA1j/9eDSOJA3MZJ/GZ5Sug=
 github.com/livekit/ice/v4 v4.4.8-warp.2/go.mod h1:zCRRg4Mkpdbx9B+75fd4z2APvIXeIraeUOB7IMPt8mU=
 github.com/livekit/livekit-server v1.13.11 h1:fEdl4ckEaALzraIYwGstHPmGbUcypPrWH0qNiHADC9A=
