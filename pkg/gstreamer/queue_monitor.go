@@ -21,9 +21,7 @@ import (
 	"github.com/livekit/protocol/logger"
 )
 
-// LeakyQueueMonitor tracks buffer flow through a leaky queue to detect dropped buffers.
-// It uses pad probes to count buffers in and out, then calculates drops as:
-// dropped = inCount - outCount
+// LeakyQueueMonitor counts the buffers and buffer lists into and out of a leaky queue from probes on its pads.
 type LeakyQueueMonitor struct {
 	name     string
 	queue    *gst.Element
@@ -32,17 +30,29 @@ type LeakyQueueMonitor struct {
 	eosSeen  atomic.Bool
 }
 
+// QueueStats is the flow through a leaky queue so far, a buffer list counting as one item.
+type QueueStats struct {
+	In  uint64
+	Out uint64
+}
+
+// Dropped is what the queue has taken in and not passed on, what it still holds included.
+func (s QueueStats) Dropped() uint64 {
+	return s.In - s.Out
+}
+
 // NewLeakyQueueMonitor creates a monitor for the given queue element and attaches
 // pad probes to track buffer flow.
-func NewLeakyQueueMonitor(name string, queue *gst.Element) {
+func NewLeakyQueueMonitor(name string, queue *gst.Element) *LeakyQueueMonitor {
 	m := &LeakyQueueMonitor{
 		name:  name,
 		queue: queue,
 	}
+	items := gst.PadProbeTypeBuffer | gst.PadProbeTypeBufferList
 
 	sinkPad := queue.GetStaticPad("sink")
 	if sinkPad != nil {
-		sinkPad.AddProbe(gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		sinkPad.AddProbe(items, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
 			m.inCount.Inc()
 			return gst.PadProbeOK
 		})
@@ -52,7 +62,7 @@ func NewLeakyQueueMonitor(name string, queue *gst.Element) {
 
 	srcPad := queue.GetStaticPad("src")
 	if srcPad != nil {
-		srcPad.AddProbe(gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		srcPad.AddProbe(items, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
 			m.outCount.Inc()
 			return gst.PadProbeOK
 		})
@@ -67,6 +77,18 @@ func NewLeakyQueueMonitor(name string, queue *gst.Element) {
 		})
 	} else {
 		logger.Warnw("failed to get src pad for queue monitor", nil, "queue", name)
+	}
+
+	return m
+}
+
+// Snapshot returns the flow through the queue so far. It is safe to call from any goroutine.
+func (m *LeakyQueueMonitor) Snapshot() QueueStats {
+	// an item is counted in before it is counted out, so reading in this order keeps In at or above Out
+	out := m.outCount.Load()
+	return QueueStats{
+		In:  m.inCount.Load(),
+		Out: out,
 	}
 }
 

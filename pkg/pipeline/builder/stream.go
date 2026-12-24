@@ -66,6 +66,7 @@ type Stream struct {
 
 	parent         *gstreamer.Bin
 	outputType     types.OutputType
+	queue          *gstreamer.LeakyQueueMonitor
 	sink           *gst.Element
 	keyframes      atomic.Uint64
 	reconnections  atomic.Int32
@@ -160,7 +161,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 	stream.Name = utils.NewGuid("")
 	b := sb.Bin.NewBin(stream.Name)
 
-	queue, err := gstreamer.BuildQueue(fmt.Sprintf("queue_%s", stream.Name), sb.latency, true)
+	queue, queueMonitor, err := gstreamer.BuildLeakyQueue(fmt.Sprintf("queue_%s", stream.Name), sb.latency)
 	if err != nil {
 		return nil, errors.ErrGstPipelineError(err)
 	}
@@ -170,6 +171,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 		Bin:        b,
 		parent:     sb.Bin,
 		outputType: sb.OutputType,
+		queue:      queueMonitor,
 	}
 
 	var sink *gst.Element
@@ -368,6 +370,11 @@ func (s *Stream) Stats() (*logging.StreamStats, bool) {
 	}
 
 	return streamStats, true
+}
+
+// QueueStats is the flow through the stream's queue, which drops what the destination is too slow to take.
+func (s *Stream) QueueStats() gstreamer.QueueStats {
+	return s.queue.Snapshot()
 }
 
 // StartMonitor begins polling the sink for outbound progress. If OutBytesTotal

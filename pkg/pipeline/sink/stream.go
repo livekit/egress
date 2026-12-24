@@ -40,6 +40,7 @@ type StreamSink struct {
 	wd *watchdog.Watchdog
 
 	mu      deadlock.RWMutex
+	stopped bool
 	streams map[string]*builder.Stream
 	watches map[string]*watchdog.Destination
 	loggers map[string]*logging.CSVLogger[logging.StreamStats]
@@ -64,6 +65,7 @@ func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config
 	}
 	p.AddOnStop(func() error {
 		ss.stopMonitors()
+		ss.logRemainingStats()
 		return nil
 	})
 
@@ -179,12 +181,16 @@ func (s *StreamSink) RemoveStream(stream *config.Stream) error {
 	delete(s.streams, stream.Name)
 	watch := s.watches[stream.Name]
 	delete(s.watches, stream.Name)
+	stopped := s.stopped
 	s.mu.Unlock()
 
 	if watch != nil {
 		s.wd.Detach(watch)
 	}
 	ss.StopMonitor()
+	if !stopped {
+		s.logStats(ss)
+	}
 
 	return s.bin.Bin.RemoveSinkBin(stream.Name)
 }
@@ -202,6 +208,36 @@ func (s *StreamSink) stopMonitors() {
 	for _, ss := range s.streams {
 		ss.StopMonitor()
 	}
+}
+
+// logRemainingStats logs the streams still attached when the pipeline stops; RemoveStream logs the others.
+func (s *StreamSink) logRemainingStats() {
+	s.mu.Lock()
+	s.stopped = true
+	streams := make([]*builder.Stream, 0, len(s.streams))
+	for _, ss := range s.streams {
+		streams = append(streams, ss)
+	}
+	s.mu.Unlock()
+
+	for _, ss := range streams {
+		s.logStats(ss)
+	}
+}
+
+func (s *StreamSink) logStats(ss *builder.Stream) {
+	stats := ss.QueueStats()
+	if stats.In == 0 {
+		return
+	}
+	logger.Infow("stream output stats",
+		"url", ss.Conf.RedactedUrl,
+		"streamID", ss.Conf.Name,
+		"outputType", s.bin.OutputType,
+		"in", stats.In,
+		"out", stats.Out,
+		"dropped", stats.Dropped(),
+	)
 }
 
 func (s *StreamSink) Close() error {
