@@ -68,6 +68,7 @@ type Bin struct {
 	getSrcPad  func(string) *gst.Pad
 	getSinkPad func(string) *gst.Pad
 	onInput    []InputFunc
+	onDetached func()
 
 	added    bool
 	claimed  atomic.Bool              // held while the bin is reset, and for good once it is detached
@@ -442,6 +443,21 @@ func (b *Bin) detachSinkBin(sink *Bin, srcGhostPad, sinkGhostPad *gst.GhostPad) 
 
 	b.elements[len(b.elements)-1].ReleaseRequestPad(srcGhostPad.GetTarget())
 	b.bin.RemovePad(srcGhostPad.Pad)
+
+	sink.mu.Lock()
+	onDetached := sink.onDetached
+	sink.mu.Unlock()
+	if onDetached != nil {
+		onDetached()
+	}
+}
+
+// SetOnDetached sets a function to run once the bin has left its parent and stopped, on the thread detaching it.
+func (b *Bin) SetOnDetached(f func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.onDetached = f
 }
 
 // detachSourceBin performs the GStreamer operations to disconnect and remove a source bin.

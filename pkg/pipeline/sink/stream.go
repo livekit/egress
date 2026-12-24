@@ -39,11 +39,11 @@ type StreamSink struct {
 
 	wd *watchdog.Watchdog
 
-	mu      deadlock.RWMutex
-	stopped bool
-	streams map[string]*builder.Stream
-	watches map[string]*watchdog.Destination
-	loggers map[string]*logging.CSVLogger[logging.StreamStats]
+	mu       deadlock.RWMutex
+	streams  map[string]*builder.Stream
+	attached map[string]*builder.Stream // streams whose bin is in the pipeline, removal requested or not
+	watches  map[string]*watchdog.Destination
+	loggers  map[string]*logging.CSVLogger[logging.StreamStats]
 }
 
 func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config.StreamConfig, wd *watchdog.Watchdog) (*StreamSink, error) {
@@ -56,16 +56,17 @@ func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config
 		base: &base{
 			bin: streamBin.Bin,
 		},
-		conf:    conf,
-		bin:     streamBin,
-		wd:      wd,
-		streams: make(map[string]*builder.Stream),
-		watches: make(map[string]*watchdog.Destination),
-		loggers: make(map[string]*logging.CSVLogger[logging.StreamStats]),
+		conf:     conf,
+		bin:      streamBin,
+		wd:       wd,
+		streams:  make(map[string]*builder.Stream),
+		attached: make(map[string]*builder.Stream),
+		watches:  make(map[string]*watchdog.Destination),
+		loggers:  make(map[string]*logging.CSVLogger[logging.StreamStats]),
 	}
 	p.AddOnStop(func() error {
 		ss.stopMonitors()
-		ss.logRemainingStats()
+		ss.logAttachedStats()
 		return nil
 	})
 
@@ -119,6 +120,7 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 	if err != nil {
 		return err
 	}
+	ss.Bin.SetOnDetached(func() { s.logDetachedStats(stream.Name) })
 	watch := watchInput(s.wd, ss.Bin, types.EgressTypeStream, stream.Name)
 	if s.bin.OutputType == types.OutputTypeRTMP {
 		watch.WatchDelivery(ss.DeliveryStalled)
@@ -126,6 +128,7 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 
 	s.mu.Lock()
 	s.streams[stream.Name] = ss
+	s.attached[stream.Name] = ss
 	s.watches[stream.Name] = watch
 	if s.conf.Debug.EnableStreamLogging && s.bin.OutputType == types.OutputTypeRTMP {
 		csvLogger, err := logging.NewCSVLogger[logging.StreamStats](stream.Name)
@@ -181,16 +184,12 @@ func (s *StreamSink) RemoveStream(stream *config.Stream) error {
 	delete(s.streams, stream.Name)
 	watch := s.watches[stream.Name]
 	delete(s.watches, stream.Name)
-	stopped := s.stopped
 	s.mu.Unlock()
 
 	if watch != nil {
 		s.wd.Detach(watch)
 	}
 	ss.StopMonitor()
-	if !stopped {
-		s.logStats(ss)
-	}
 
 	return s.bin.Bin.RemoveSinkBin(stream.Name)
 }
@@ -210,17 +209,26 @@ func (s *StreamSink) stopMonitors() {
 	}
 }
 
-// logRemainingStats logs the streams still attached when the pipeline stops; RemoveStream logs the others.
-func (s *StreamSink) logRemainingStats() {
+// logAttachedStats logs the streams whose bin is still in the pipeline as it stops.
+func (s *StreamSink) logAttachedStats() {
 	s.mu.Lock()
-	s.stopped = true
-	streams := make([]*builder.Stream, 0, len(s.streams))
-	for _, ss := range s.streams {
-		streams = append(streams, ss)
-	}
+	attached := s.attached
+	s.attached = make(map[string]*builder.Stream)
 	s.mu.Unlock()
 
-	for _, ss := range streams {
+	for _, ss := range attached {
+		s.logStats(ss)
+	}
+}
+
+// logDetachedStats logs a stream once its bin has stopped, when its queue passes nothing more.
+func (s *StreamSink) logDetachedStats(name string) {
+	s.mu.Lock()
+	ss, ok := s.attached[name]
+	delete(s.attached, name)
+	s.mu.Unlock()
+
+	if ok {
 		s.logStats(ss)
 	}
 }

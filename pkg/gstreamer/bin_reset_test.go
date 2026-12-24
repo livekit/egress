@@ -359,6 +359,50 @@ func TestResetSinkBinFailure(t *testing.T) {
 	f.requireFlow(t)
 }
 
+// The detached hook runs once the sink bin is out of the pipeline and stopped, whichever way it is detached.
+func TestSinkBinDetachedHook(t *testing.T) {
+	gst.Init(nil)
+
+	watchDetached := func(f *resetFixture) func(*testing.T) {
+		var detached core.Fuse
+		var state gst.State
+		var inPipeline bool
+		f.target.SetOnDetached(func() {
+			state, inPipeline = f.target.bin.GetCurrentState(), f.targetInPipeline()
+			detached.Break()
+		})
+		return func(t *testing.T) {
+			select {
+			case <-detached.Watch():
+			case <-time.After(5 * time.Second):
+				t.Fatal("detached hook did not run")
+			}
+			require.Equal(t, gst.StateNull, state)
+			require.False(t, inPipeline)
+		}
+	}
+
+	t.Run("removal", func(t *testing.T) {
+		f := newResetFixture(t, newTestSink(t, "fakesink"))
+		requireDetached := watchDetached(f)
+
+		require.NoError(t, f.parent.RemoveSinkBin(resetTarget))
+		requireDetached(t)
+		f.requireFlow(t)
+	})
+
+	t.Run("failed reset", func(t *testing.T) {
+		sink, breakSink := newUnrestartableSink(t)
+		f := newResetFixture(t, sink)
+		requireDetached := watchDetached(f)
+
+		breakSink()
+		require.Error(t, f.parent.ResetSinkBin(resetTarget))
+		requireDetached(t)
+		f.requireFlow(t)
+	})
+}
+
 // A push that outlasts the drain is still in the sink bin when the reset gives up, and must not fail its sibling.
 func TestResetSinkBinDrainTimeout(t *testing.T) {
 	gst.Init(nil)
