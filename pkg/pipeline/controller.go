@@ -1048,6 +1048,9 @@ func (c *Controller) updateStartTime(startedAt int64) {
 	})
 
 	if activated {
+		timeToActive := max(time.Since(time.Unix(0, c.RequestedAt)), 0)
+		logger.Infow("egress active", "timeToActive", timeToActive)
+		c.monitor.ObserveTimeToActive(string(c.RequestType), c.outputsLabel(), timeToActive)
 		c.sendHandlerUpdate(context.Background())
 	}
 }

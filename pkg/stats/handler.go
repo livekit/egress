@@ -57,6 +57,7 @@ type HandlerMonitor struct {
 	uploadsCounter       *prometheus.CounterVec
 	uploadsResponseTime  *prometheus.HistogramVec
 	backupCounter        *prometheus.CounterVec
+	timeToActive         *prometheus.HistogramVec
 	finalizationDuration *prometheus.HistogramVec
 	streamReconnects     *prometheus.CounterVec
 	destinationsAttached *prometheus.CounterVec
@@ -103,6 +104,15 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Help:        "number of writes to backup storage location by output type",
 		ConstLabels: constantLabels,
 	}, []string{"output_type"})
+
+	m.timeToActive = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "time_to_active_seconds",
+		Help:        "Seconds from the start request to ACTIVE by request type and output kinds; an egress that never becomes active is not observed.",
+		Buckets:     []float64{0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 60, 120, 300},
+		ConstLabels: constantLabels,
+	}, []string{labelType, labelOutputs})
 
 	m.finalizationDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace:   promNamespace,
@@ -198,7 +208,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 	}, destinationLabels)
 
 	reg.MustRegister(
-		m.uploadsCounter, m.uploadsResponseTime, m.backupCounter, m.finalizationDuration, m.streamReconnects,
+		m.uploadsCounter, m.uploadsResponseTime, m.backupCounter, m.timeToActive, m.finalizationDuration, m.streamReconnects,
 		m.destinationsAttached, m.destinationsDetached, m.productionStalls, m.productionStallEnds, m.productionStallTime,
 		m.deliveryStalls, m.deliveryStallEnds, m.deliveryStallTime, m.streamDowntime,
 	)
@@ -220,6 +230,10 @@ func (m *HandlerMonitor) IncUploadCountFailure(uploadType string, status string,
 
 func (m *HandlerMonitor) IncBackupStorageWrites(outputType string) {
 	m.backupCounter.With(prometheus.Labels{"output_type": outputType}).Add(1)
+}
+
+func (m *HandlerMonitor) ObserveTimeToActive(requestType, outputs string, elapsed time.Duration) {
+	m.timeToActive.With(prometheus.Labels{labelType: requestType, labelOutputs: outputs}).Observe(elapsed.Seconds())
 }
 
 func (m *HandlerMonitor) ObserveFinalization(requestType, outputs string, elapsed time.Duration) {

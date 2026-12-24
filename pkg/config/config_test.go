@@ -15,6 +15,7 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
@@ -693,4 +695,57 @@ func TestMCAPRequestValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A request without a request time gets the validating service's, and the handler
+// config built from the serialized request carries the same value; a set value is kept.
+func TestRequestedAtReachesHandler(t *testing.T) {
+	tmpDir := t.TempDir()
+	service := &ServiceConfig{BaseConfig: BaseConfig{TemplateBase: "http://localhost"}}
+
+	newRequest := func(requestedAt int64) *rpc.StartEgressRequest {
+		return &rpc.StartEgressRequest{
+			EgressId:    "EG_requestedAtTest",
+			RequestedAt: requestedAt,
+			Token:       "token",
+			WsUrl:       "wss://test",
+			Request: &rpc.StartEgressRequest_RoomComposite{
+				RoomComposite: &livekit.RoomCompositeEgressRequest{
+					RoomName:  "room",
+					AudioOnly: true,
+					FileOutputs: []*livekit.EncodedFileOutput{{
+						Filepath: path.Join(tmpDir, "out.ogg"),
+					}},
+				},
+			},
+		}
+	}
+	handlerRequestedAt := func(t *testing.T, req *rpc.StartEgressRequest) int64 {
+		serialized, err := protojson.Marshal(req)
+		require.NoError(t, err)
+		received := &rpc.StartEgressRequest{}
+		require.NoError(t, protojson.Unmarshal(serialized, received))
+
+		p, err := NewPipelineConfig("tmp_dir: "+tmpDir+"\ntemplate_base: http://localhost", received)
+		require.NoError(t, err)
+		return p.RequestedAt
+	}
+
+	t.Run("unset", func(t *testing.T) {
+		before := time.Now().UnixNano()
+		req := newRequest(0)
+		validated, err := GetValidatedPipelineConfig(context.Background(), service, req)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, validated.RequestedAt, before)
+		require.Equal(t, validated.RequestedAt, handlerRequestedAt(t, req))
+	})
+
+	t.Run("set", func(t *testing.T) {
+		requestedAt := time.Now().Add(-time.Minute).UnixNano()
+		req := newRequest(requestedAt)
+		validated, err := GetValidatedPipelineConfig(context.Background(), service, req)
+		require.NoError(t, err)
+		require.Equal(t, requestedAt, validated.RequestedAt)
+		require.Equal(t, requestedAt, handlerRequestedAt(t, req))
+	})
 }
