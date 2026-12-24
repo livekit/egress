@@ -110,7 +110,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Subsystem:   promSubsystem,
 		Name:        "time_to_active_seconds",
 		Help:        "Seconds from the start request to ACTIVE by request type and output kinds; an egress that never becomes active is not observed.",
-		Buckets:     []float64{0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 60, 120, 300},
+		Buckets:     []float64{0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 20, 30, 60, 120, 300},
 		ConstLabels: constantLabels,
 	}, []string{labelType, labelOutputs})
 
