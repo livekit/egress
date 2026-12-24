@@ -114,6 +114,12 @@ func (p *PipelineConfig) getSegmentConfig(segments *livekit.SegmentedFileOutput,
 	return conf, nil
 }
 
+// limitDuration lowers the segment duration to the keyframe interval. Segment durations
+// are whole seconds, so an interval below one second results in one second segments.
+func (o *SegmentConfig) limitDuration(keyFrameInterval float64) {
+	o.SegmentDuration = min(max(int(keyFrameInterval), 1), o.SegmentDuration)
+}
+
 func removeKnownExtension(filename string) string {
 	if extIdx := strings.LastIndex(filename, "."); extIdx > -1 {
 		existingExt := types.FileExtension(filename[extIdx:])
