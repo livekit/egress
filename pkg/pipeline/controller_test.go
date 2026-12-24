@@ -24,6 +24,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -420,4 +421,75 @@ func TestUpdateStreamAfterDeadline(t *testing.T) {
 		require.NotContains(t, err.Error(), "canceled")
 		require.EqualValues(t, 1, c.OutputCount.Load())
 	})
+}
+
+// overtakingClient holds the first update until a later one has been delivered, or until none has arrived for a while.
+type overtakingClient struct {
+	nopIPCClient
+	calls     atomic.Int32
+	started   chan struct{}
+	overtaken chan struct{}
+	delivered chan livekit.EgressStatus
+}
+
+func (c *overtakingClient) HandlerUpdate(_ context.Context, info *livekit.EgressInfo, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	if c.calls.Inc() > 1 {
+		c.delivered <- info.Status
+		close(c.overtaken)
+		return &emptypb.Empty{}, nil
+	}
+
+	close(c.started)
+	select {
+	case <-c.overtaken:
+	case <-time.After(500 * time.Millisecond):
+	}
+	c.delivered <- info.Status
+	return &emptypb.Empty{}, nil
+}
+
+// An RTMP stream starts on its sink's thread while the pipeline reaches PLAYING on the main loop. The
+// service keeps the last update it receives, so the STARTING snapshot must not arrive after the ACTIVE one.
+func TestConcurrentUpdatesStayInOrder(t *testing.T) {
+	const streamID = "stream"
+	streams := &config.StreamConfig{}
+	streams.OutputType = types.OutputTypeRTMP
+	streams.Streams.Store("rtmp://test", &config.Stream{
+		StreamID:   streamID,
+		StreamInfo: &livekit.StreamInfo{Status: livekit.StreamInfo_ACTIVE},
+	})
+	client := &overtakingClient{
+		started:   make(chan struct{}),
+		overtaken: make(chan struct{}),
+		delivered: make(chan livekit.EgressStatus, 2),
+	}
+	c := &Controller{
+		PipelineConfig: &config.PipelineConfig{
+			Info:    &livekit.EgressInfo{Status: livekit.EgressStatus_EGRESS_STARTING},
+			Outputs: map[types.EgressType][]config.OutputConfig{types.EgressTypeStream: {streams}},
+		},
+		ipcServiceClient: client,
+	}
+
+	go c.updateStreamStartTime(streamID)
+	select {
+	case <-client.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream start sent no update")
+	}
+	go c.updateStartTime(time.Now().UnixNano())
+
+	var got []livekit.EgressStatus
+	for range 2 {
+		select {
+		case status := <-client.delivered:
+			got = append(got, status)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for updates, got %v", got)
+		}
+	}
+	require.Equal(t, []livekit.EgressStatus{
+		livekit.EgressStatus_EGRESS_STARTING,
+		livekit.EgressStatus_EGRESS_ACTIVE,
+	}, got, "an older update was delivered last")
 }
