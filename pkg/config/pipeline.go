@@ -61,6 +61,7 @@ type PipelineConfig struct {
 	FinalizationRequired bool                                `yaml:"-"`
 
 	Info            *livekit.EgressInfo `yaml:"-"`
+	RequestedAt     int64               `yaml:"-"`
 	infoMu          deadlock.Mutex      `yaml:"-"`
 	Manifest        *Manifest           `yaml:"-"`
 	Live            bool                `yaml:"-"`
@@ -223,8 +224,15 @@ func (p *PipelineConfig) Update(ctx context.Context, request *rpc.StartEgressReq
 		return errors.ErrInvalidInput("egressID")
 	}
 
-	// start with defaults
 	now := time.Now().UnixNano()
+
+	// an unset request time is filled in the request, which the handler process receives
+	if request.RequestedAt == 0 {
+		request.RequestedAt = now
+	}
+	p.RequestedAt = request.RequestedAt
+
+	// start with defaults
 	p.Info = &livekit.EgressInfo{
 		EgressId:   request.EgressId,
 		RoomId:     request.RoomId,
