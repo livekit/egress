@@ -27,6 +27,7 @@ import (
 
 	"github.com/frostbyte73/core"
 	"github.com/go-gst/go-gst/gst"
+	"github.com/linkdata/deadlock"
 	"go.uber.org/atomic"
 	"go.uber.org/zap"
 
@@ -62,6 +63,7 @@ var (
 type Controller struct {
 	*config.PipelineConfig
 	ipcServiceClient ipc.EgressServiceClient
+	updateMu         deadlock.Mutex // held while copying and sending Info, so a stale status can't arrive last
 
 	// gstreamer
 	gstLogger *zap.SugaredLogger
@@ -1105,6 +1107,9 @@ func (c *Controller) streamUpdated(ctx context.Context) {
 
 // sendHandlerUpdate forwards a snapshot of the current egress state to the service.
 func (c *Controller) sendHandlerUpdate(ctx context.Context) {
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
+
 	info := c.InfoSnapshot()
 	// Once duplicate-identity eviction is detected, suppress all further
 	// updates: another egress instance owns the recording.
