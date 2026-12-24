@@ -720,6 +720,9 @@ func (b *Bin) startMissedBins() {
 			b.OnError(errors.ErrGstPipelineError(fmt.Errorf("failed to sync %s state with parent", src.bin.GetName())))
 		}
 	}
+	for _, sink := range b.sinks {
+		sink.startMissedBins()
+	}
 }
 
 // linkPeersLocked links src to sink. With starting set, a src bin in NULL is left for the pipeline's state passes to start.
