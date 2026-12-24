@@ -82,11 +82,14 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	tmpDir := t.TempDir()
 	outputPath := filepath.Join(tmpDir, "out.ogg")
 
+	const requestAge = 5 * time.Second
+
 	// audio-only room composite: SDK source type, silence generator input
 	req := &rpc.StartEgressRequest{
-		EgressId: "EG_controllerTest",
-		Token:    "token",
-		WsUrl:    "wss://test",
+		EgressId:    "EG_controllerTest",
+		RequestedAt: time.Now().Add(-requestAge).UnixNano(),
+		Token:       "token",
+		WsUrl:       "wss://test",
 		Request: &rpc.StartEgressRequest_RoomComposite{
 			RoomComposite: &livekit.RoomCompositeEgressRequest{
 				RoomName:  "controller-test",
@@ -105,6 +108,7 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 
 	// the destination counters are shared by the whole process, so the run is measured as a difference
 	before := readDestinationCounts(t, "file")
+	activeCountBefore, activeSumBefore := readTimeToActive(t)
 
 	src := &staticSource{startedAt: time.Now().UnixNano()}
 	c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
@@ -181,6 +185,32 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	require.Equal(t, 1.0, after.attached-before.attached)
 	require.Equal(t, 1.0, after.detached-before.detached)
 	require.Zero(t, after.stalls-before.stalls)
+
+	// becoming ACTIVE observes the time since the request, which is older than the pipeline by requestAge
+	activeCount, activeSum := readTimeToActive(t)
+	require.EqualValues(t, 1, activeCount-activeCountBefore)
+	require.GreaterOrEqual(t, activeSum-activeSumBefore, requestAge.Seconds())
+	require.Less(t, activeSum-activeSumBefore, (requestAge + time.Minute).Seconds())
+}
+
+// readTimeToActive sums the time-to-active histogram's sample count and sum over every series in the default registry.
+func readTimeToActive(t *testing.T) (uint64, float64) {
+	t.Helper()
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var count uint64
+	var sum float64
+	for _, f := range families {
+		if f.GetName() != "livekit_egress_time_to_active_seconds" {
+			continue
+		}
+		for _, m := range f.Metric {
+			count += m.Histogram.GetSampleCount()
+			sum += m.Histogram.GetSampleSum()
+		}
+	}
+	return count, sum
 }
 
 type destinationCounts struct {

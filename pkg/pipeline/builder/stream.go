@@ -64,6 +64,7 @@ type Stream struct {
 	Conf *config.Stream
 	Bin  *gstreamer.Bin
 
+	parent         *gstreamer.Bin
 	outputType     types.OutputType
 	sink           *gst.Element
 	keyframes      atomic.Uint64
@@ -167,6 +168,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 	ss := &Stream{
 		Conf:       stream,
 		Bin:        b,
+		parent:     sb.Bin,
 		outputType: sb.OutputType,
 	}
 
@@ -322,10 +324,7 @@ func (s *Stream) Reset(streamErr error) (bool, error) {
 	s.reconnections.Inc()
 	logger.Warnw("resetting stream", streamErr, "url", s.Conf.RedactedUrl)
 
-	if err := s.Bin.SetState(gst.StateNull); err != nil {
-		return false, err
-	}
-	if err := s.Bin.SetState(gst.StatePlaying); err != nil {
+	if err := s.parent.ResetSinkBin(s.Bin.GetName()); err != nil {
 		return false, err
 	}
 
