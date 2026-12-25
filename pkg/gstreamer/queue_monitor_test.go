@@ -15,6 +15,7 @@
 package gstreamer
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -104,6 +105,43 @@ func TestLeakyQueueMonitorCountsBufferLists(t *testing.T) {
 	require.Equal(t, uint64(listCount), stats.In)
 	require.Equal(t, uint64(listCount), stats.Out)
 	require.Zero(t, stats.Dropped())
+}
+
+// A monitor that is still held does not keep its queue allocated.
+func TestLeakyQueueMonitorReleasesQueue(t *testing.T) {
+	gst.Init(nil)
+
+	monitor, padDestroyed := newMonitoredQueue(t)
+	require.Eventually(t, func() bool {
+		runtime.GC()
+		select {
+		case <-padDestroyed:
+			return true
+		default:
+			return false
+		}
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Zero(t, monitor.Snapshot().In)
+}
+
+// newMonitoredQueue returns the monitor of a queue nothing else holds, and a channel closed once the queue's pad is destroyed.
+func newMonitoredQueue(t *testing.T) (*LeakyQueueMonitor, <-chan struct{}) {
+	t.Helper()
+
+	queue, err := gst.NewElement("queue")
+	require.NoError(t, err)
+	monitor := NewLeakyQueueMonitor("q", queue)
+
+	// the probe holds the marker until GStreamer destroys the pad
+	marker := new([64]byte)
+	padDestroyed := make(chan struct{})
+	runtime.SetFinalizer(marker, func(*[64]byte) { close(padDestroyed) })
+	queue.GetStaticPad("src").AddProbe(gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		runtime.KeepAlive(marker)
+		return gst.PadProbeOK
+	})
+
+	return monitor, padDestroyed
 }
 
 func newLeakyQueuePipeline(t *testing.T, queueProps string) (*gst.Pipeline, *gst.Element, *app.Source) {

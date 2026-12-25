@@ -22,9 +22,9 @@ import (
 )
 
 // LeakyQueueMonitor counts the buffers and buffer lists into and out of a leaky queue from probes on its pads.
+// It holds no reference to the queue, so it outlives the queue without keeping it allocated.
 type LeakyQueueMonitor struct {
 	name     string
-	queue    *gst.Element
 	inCount  atomic.Uint64
 	outCount atomic.Uint64
 	eosSeen  atomic.Bool
@@ -45,8 +45,7 @@ func (s QueueStats) Dropped() uint64 {
 // pad probes to track buffer flow.
 func NewLeakyQueueMonitor(name string, queue *gst.Element) *LeakyQueueMonitor {
 	m := &LeakyQueueMonitor{
-		name:  name,
-		queue: queue,
+		name: name,
 	}
 	items := gst.PadProbeTypeBuffer | gst.PadProbeTypeBufferList
 
@@ -66,10 +65,10 @@ func NewLeakyQueueMonitor(name string, queue *gst.Element) *LeakyQueueMonitor {
 			m.outCount.Inc()
 			return gst.PadProbeOK
 		})
-		srcPad.AddProbe(gst.PadProbeTypeEventDownstream, func(_ *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		srcPad.AddProbe(gst.PadProbeTypeEventDownstream, func(pad *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
 			if event := info.GetEvent(); event != nil && event.Type() == gst.EventTypeEOS {
 				if !m.eosSeen.Swap(true) {
-					m.postEOSStats()
+					m.postEOSStats(pad.GetParentElement())
 				}
 				return gst.PadProbeRemove
 			}
@@ -94,8 +93,8 @@ func (m *LeakyQueueMonitor) Snapshot() QueueStats {
 
 const LeakyQueueStatsMessage = "LeakyQueueStats"
 
-func (m *LeakyQueueMonitor) postEOSStats() {
-	if m.queue == nil {
+func (m *LeakyQueueMonitor) postEOSStats(queue *gst.Element) {
+	if queue == nil {
 		return
 	}
 	inCount := m.inCount.Load()
@@ -126,12 +125,12 @@ func (m *LeakyQueueMonitor) postEOSStats() {
 		logger.Debugw("failed to set dropped count", err, "queue", m.name)
 		return
 	}
-	msg := gst.NewElementMessage(m.queue, st)
+	msg := gst.NewElementMessage(queue, st)
 	if msg == nil {
 		logger.Debugw("failed to build leaky queue stats message", nil, "queue", m.name)
 		return
 	}
-	if ok := m.queue.PostMessage(msg); !ok {
+	if ok := queue.PostMessage(msg); !ok {
 		logger.Debugw("failed to post leaky queue stats message", nil, "queue", m.name)
 	}
 }
