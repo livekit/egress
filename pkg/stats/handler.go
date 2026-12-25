@@ -15,6 +15,7 @@
 package stats
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -207,11 +208,21 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		ConstLabels: constantLabels,
 	}, destinationLabels)
 
-	reg.MustRegister(
-		m.uploadsCounter, m.uploadsResponseTime, m.backupCounter, m.timeToActive, m.finalizationDuration, m.streamReconnects,
-		m.destinationsAttached, m.destinationsDetached, m.productionStalls, m.productionStallEnds, m.productionStallTime,
-		m.deliveryStalls, m.deliveryStallEnds, m.deliveryStallTime, m.streamDowntime,
-	)
+	m.uploadsCounter = registerCollector(reg, m.uploadsCounter)
+	m.uploadsResponseTime = registerCollector(reg, m.uploadsResponseTime)
+	m.backupCounter = registerCollector(reg, m.backupCounter)
+	m.timeToActive = registerCollector(reg, m.timeToActive)
+	m.finalizationDuration = registerCollector(reg, m.finalizationDuration)
+	m.streamReconnects = registerCollector(reg, m.streamReconnects)
+	m.destinationsAttached = registerCollector(reg, m.destinationsAttached)
+	m.destinationsDetached = registerCollector(reg, m.destinationsDetached)
+	m.productionStalls = registerCollector(reg, m.productionStalls)
+	m.productionStallEnds = registerCollector(reg, m.productionStallEnds)
+	m.productionStallTime = registerCollector(reg, m.productionStallTime)
+	m.deliveryStalls = registerCollector(reg, m.deliveryStalls)
+	m.deliveryStallEnds = registerCollector(reg, m.deliveryStallEnds)
+	m.deliveryStallTime = registerCollector(reg, m.deliveryStallTime)
+	m.streamDowntime = registerCollector(reg, m.streamDowntime)
 
 	return m
 }
@@ -299,4 +310,17 @@ func (m *HandlerMonitor) RegisterPlaylistChannelSizeGauge(nodeID, clusterID, egr
 			ConstLabels: prometheus.Labels{labelNodeID: nodeID, labelClusterID: clusterID, "egress_id": egressID},
 		}, channelSizeFunction)
 	prometheus.MustRegister(playlistUploadsGauge)
+}
+
+func registerCollector[T prometheus.Collector](reg prometheus.Registerer, c T) T {
+	if err := reg.Register(c); err != nil {
+		var are prometheus.AlreadyRegisteredError
+		if errors.As(err, &are) {
+			if existing, ok := are.ExistingCollector.(T); ok {
+				return existing
+			}
+		}
+		panic(err)
+	}
+	return c
 }

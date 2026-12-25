@@ -200,6 +200,27 @@ func TestHandlerMonitor_ExportsDeliveryWatchdog(t *testing.T) {
 	require.Equal(t, map[string]float64{"stream": 4.5, "segments": 4}, byKind)
 }
 
+func TestNewHandlerMonitor_ReusesExistingCollectors(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m1 := newHandlerMonitor("node", "cluster", reg)
+	m2 := newHandlerMonitor("node", "cluster", reg)
+
+	m1.IncStreamReconnects("room_composite")
+	m2.IncStreamReconnects("room_composite")
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+
+	var found float64
+	for _, f := range families {
+		if f.GetName() == "livekit_egress_stream_reconnects_total" {
+			require.Len(t, f.Metric, 1)
+			found = f.Metric[0].Counter.GetValue()
+		}
+	}
+	require.Equal(t, 2.0, found)
+}
+
 func labelMap(m *dto.Metric) map[string]string {
 	out := make(map[string]string, len(m.Label))
 	for _, l := range m.Label {

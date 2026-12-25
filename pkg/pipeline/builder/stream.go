@@ -68,10 +68,9 @@ type Stream struct {
 	outputType     types.OutputType
 	queueMonitor   *gstreamer.LeakyQueueMonitor
 	sink           *gst.Element
-	keyframes      atomic.Uint64
+	keyframes      *atomic.Uint64
 	reconnections  atomic.Int32
 	disconnectedAt atomic.Time
-	failed         atomic.Bool
 
 	// liveness monitor — detects silently-wedged sinks that stop emitting both data and errors.
 	//
@@ -166,12 +165,16 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 		return nil, errors.ErrGstPipelineError(err)
 	}
 
+	// the proxy pad's chain functions are never released, so they hold these and nothing else of the stream
+	keyframes, failed := &atomic.Uint64{}, &atomic.Bool{}
+
 	ss := &Stream{
 		Conf:         stream,
 		Bin:          b,
 		parent:       sb.Bin,
 		outputType:   sb.OutputType,
 		queueMonitor: queueMonitor,
+		keyframes:    keyframes,
 	}
 
 	var sink *gst.Element
@@ -230,7 +233,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 
 				if uint64(buffer.Duration())-videoFrameDuration < 2 && !buffer.HasFlags(gst.BufferFlagDeltaUnit) {
 					// non-delta video frame
-					ss.keyframes.Inc()
+					keyframes.Inc()
 				}
 
 				links, _ := self.GetInternalLinks()
@@ -262,7 +265,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 		case types.OutputTypeSRT:
 			proxy.SetChainListFunction(func(self *gst.Pad, _ *gst.Object, list *gst.BufferList) gst.FlowReturn {
 				list.Ref()
-				if ss.failed.Load() {
+				if failed.Load() {
 					return gst.FlowOK
 				}
 
@@ -275,7 +278,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 				case gst.FlowEOS:
 					return gst.FlowEOS
 				case gst.FlowError:
-					ss.failed.Store(true)
+					failed.Store(true)
 					return gst.FlowOK
 				default:
 					return gst.FlowOK
