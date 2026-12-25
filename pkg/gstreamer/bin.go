@@ -328,8 +328,10 @@ func (b *Bin) probeRemoveSink(sink *Bin) {
 		return
 	}
 
-	// the probe fires on every buffer, event and query, on more than one thread
-	srcGhostPad.AddProbe(gst.PadProbeTypeAllBoth, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+	// the probe fires on every buffer, downstream event and query, on more than one thread;
+	// the sender of an upstream event may hold the sink's state lock, which the detach needs
+	mask := gst.PadProbeTypeDataDownstream | gst.PadProbeTypeQueryBoth
+	srcGhostPad.AddProbe(mask, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
 		if !sink.claimed.CompareAndSwap(false, true) {
 			// a reset is in progress, detach on a later firing
 			return gst.PadProbeOK
