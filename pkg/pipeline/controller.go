@@ -402,7 +402,7 @@ func (c *Controller) run(ctx context.Context) {
 	}
 
 	if ss := c.getStreamSink(); ss != nil {
-		ss.LogAttachedStats()
+		ss.LogStreamStats()
 	}
 
 	logger.Debugw("closing source")
