@@ -52,8 +52,7 @@ func TestUploader(t *testing.T) {
 	}
 
 	info := &livekit.EgressInfo{}
-	u, err := New(primary, backup, nil, nil, &config.PipelineConfig{Info: info})
-	require.NoError(t, err)
+	u := New(primary, backup, nil, nil, &config.PipelineConfig{Info: info})
 
 	filepath := "uploader_test.go"
 	storagePath := "uploader_test.go"
@@ -190,10 +189,9 @@ func TestUploadErrorHasStatusCode(t *testing.T) {
 				},
 			}
 
-			u, err := New(primary, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
-			require.NoError(t, err)
+			u := New(primary, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 
-			_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
+			_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 			require.Error(t, err)
 
 			var statusErr *storage.ErrorWithStatusCode
@@ -231,20 +229,18 @@ func TestBackupUploadErrorIsNotDestinationError(t *testing.T) {
 	backup := s3Config(newStatusServer(http.StatusInternalServerError).URL)
 
 	t.Run("primary and backup fail", func(t *testing.T) {
-		u, err := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
-		require.NoError(t, err)
+		u := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 
-		_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
+		_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 		require.Error(t, err)
 		require.False(t, errors.IsDestinationError(err))
 	})
 
 	t.Run("backup fails after primary failover", func(t *testing.T) {
-		u, err := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
-		require.NoError(t, err)
+		u := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
 		u.primaryFailed.Store(true)
 
-		_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
+		_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 		require.Error(t, err)
 		require.False(t, errors.IsDestinationError(err))
 	})
@@ -330,11 +326,9 @@ func TestStorageFailureErrorCode(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			u, err := New(tc.primary, tc.backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
-			if err == nil {
-				u.primaryFailed.Store(tc.primaryFailed)
-				_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
-			}
+			u := New(tc.primary, tc.backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
+			u.primaryFailed.Store(tc.primaryFailed)
+			_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 			require.Error(t, err)
 
 			info := &livekit.EgressInfo{}
@@ -353,7 +347,7 @@ func TestUploadToBlockedRequestStorage(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	u, err := New(&config.StorageConfig{
+	u := New(&config.StorageConfig{
 		FromRequest: true,
 		S3: &storage.S3Config{
 			AccessKey:             "test",
@@ -366,10 +360,9 @@ func TestUploadToBlockedRequestStorage(t *testing.T) {
 			BlockPrivateAddresses: true,
 		},
 	}, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
-	require.NoError(t, err)
 
 	start := time.Now()
-	_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
+	_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 	require.ErrorIs(t, err, netguard.ErrBlockedAddress)
 	require.Less(t, time.Since(start), 2*time.Second, "the refusal was retried")
 	require.Zero(t, requests.Load(), "a request reached the server")
@@ -383,10 +376,9 @@ func TestUploadRefusesKeyOutsidePrefix(t *testing.T) {
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile("local", []byte("x"), 0644))
 
-	u, err := New(&config.StorageConfig{Prefix: "p"}, nil, nil, nil, nil)
-	require.NoError(t, err)
+	u := New(&config.StorageConfig{Prefix: "p"}, nil, nil, nil, nil)
 
-	_, _, err = u.Upload("local", "../p_other/x", "text/plain", false)
+	_, _, err := u.Upload("local", "../p_other/x", "text/plain", false)
 	require.Error(t, err)
 	require.NoFileExists(t, "p_other/x")
 }

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/atomic"
@@ -34,11 +35,16 @@ import (
 	"github.com/livekit/storage"
 )
 
-const presignedExpiration = time.Hour * 24 * 7 // 7 days
+const (
+	presignedExpiration = time.Hour * 24 * 7 // 7 days
+	slowSetupThreshold  = time.Second
+)
 
 type Uploader struct {
-	primary         *store
-	backup          *store
+	setup   func() error
+	primary *store // set by setup
+	backup  *store // set by setup
+
 	primaryFailed   atomic.Bool
 	disabled        atomic.Bool
 	conf            *config.PipelineConfig
@@ -58,18 +64,28 @@ type store struct {
 	hasCustomEndpoint bool
 }
 
-func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, storageObserver config.StorageObserver, conf *config.PipelineConfig) (*Uploader, error) {
-	p, err := getUploader(primary)
-	if err != nil {
-		return nil, err
-	}
-
+// New does not create the storage clients, which can block on the network. SetupStorage does.
+func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, storageObserver config.StorageObserver, conf *config.PipelineConfig) *Uploader {
 	u := &Uploader{
-		primary:         p,
 		conf:            conf,
 		monitor:         monitor,
 		storageObserver: storageObserver,
 	}
+	u.setup = sync.OnceValue(func() error { return u.createStores(primary, backup) })
+	return u
+}
+
+// SetupStorage creates the storage clients on the first call. Every call waits for that one and returns its result.
+func (u *Uploader) SetupStorage() error {
+	return u.setup()
+}
+
+func (u *Uploader) createStores(primary, backup *config.StorageConfig) error {
+	p, err := getUploader(primary)
+	if err != nil {
+		return err
+	}
+	u.primary = p
 
 	if backup != nil {
 		b, err := getUploader(backup)
@@ -79,8 +95,7 @@ func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, s
 			u.backup = b
 		}
 	}
-
-	return u, nil
+	return nil
 }
 
 func getUploader(conf *config.StorageConfig) (*store, error) {
@@ -94,6 +109,7 @@ func getUploader(conf *config.StorageConfig) (*store, error) {
 		name              string
 		hasCustomEndpoint bool
 	)
+	start := time.Now()
 	switch {
 	case conf.S3 != nil:
 		s, err = storage.NewS3(conf.S3)
@@ -116,6 +132,9 @@ func getUploader(conf *config.StorageConfig) (*store, error) {
 	default:
 		s, err = storage.NewLocal(&storage.LocalConfig{})
 		name = "Local"
+	}
+	if elapsed := time.Since(start); elapsed > slowSetupThreshold {
+		logger.Warnw("slow storage setup", err, "storage", name, "duration", elapsed)
 	}
 	if err != nil {
 		return nil, psrpc.NewErrorf(failureCode(conf), "%s storage setup failed: %w", name, err)
@@ -150,6 +169,10 @@ func (u *Uploader) UploadWithDestination(
 			_ = os.Remove(localFilepath)
 		}
 		return "", 0, false, nil
+	}
+
+	if err := u.SetupStorage(); err != nil {
+		return "", 0, false, err
 	}
 
 	var primaryErr error

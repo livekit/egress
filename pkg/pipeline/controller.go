@@ -341,14 +341,15 @@ func (c *Controller) run(ctx context.Context) {
 	// close when room ends
 	go c.watchEndRecording(ctx)
 
+	c.setupStorage()
+
 	// wait until room is ready
 	start := c.src.StartRecording()
 	if start != nil {
 		logger.Debugw("waiting for start signal")
 		select {
 		case <-c.stopped.Watch():
-			c.src.Close()
-			c.UpdateInfo(func(info *livekit.EgressInfo) { info.SetAborted(livekit.MsgStartNotReceived) })
+			c.stoppedBeforeStart()
 			return
 		case <-start:
 			// continue
@@ -362,8 +363,7 @@ func (c *Controller) run(ctx context.Context) {
 			logger.Debugw("waiting for replay start time", "waitDuration", waitDuration)
 			select {
 			case <-c.stopped.Watch():
-				c.src.Close()
-				c.UpdateInfo(func(info *livekit.EgressInfo) { info.SetAborted(livekit.MsgStartNotReceived) })
+				c.stoppedBeforeStart()
 				return
 			case <-time.After(waitDuration):
 				// continue
@@ -419,7 +419,12 @@ func (c *Controller) run(ctx context.Context) {
 		for _, si := range c.sinks {
 			for _, s := range si {
 				if c.eosReceived.IsBroken() || s.EOSReceived() {
-					if err := s.Close(); err != nil {
+					err := s.Close()
+					if err == nil && !c.IsDuplicateIdentity() {
+						// an output with nothing to upload has not reported a setup failure
+						err = s.SetupStorage()
+					}
+					if err != nil {
 						c.UpdateInfo(func(info *livekit.EgressInfo) {
 							if info.Status != livekit.EgressStatus_EGRESS_FAILED {
 								info.SetFailed(err)
@@ -430,6 +435,30 @@ func (c *Controller) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// setupStorage runs every output's storage setup without blocking, and fails the egress as soon as one fails.
+// Once EOS is sent, Run reports the failure after closing the output.
+func (c *Controller) setupStorage() {
+	for _, si := range c.sinks {
+		for _, s := range si {
+			go func() {
+				if err := s.SetupStorage(); err != nil && !c.eosSent.IsBroken() {
+					c.OnError(err)
+				}
+			}()
+		}
+	}
+}
+
+// stoppedBeforeStart aborts the egress, unless a failure is what stopped it.
+func (c *Controller) stoppedBeforeStart() {
+	c.src.Close()
+	c.UpdateInfo(func(info *livekit.EgressInfo) {
+		if info.Status != livekit.EgressStatus_EGRESS_FAILED {
+			info.SetAborted(livekit.MsgStartNotReceived)
+		}
+	})
 }
 
 // a non-live source can finish before PLAYING, where SendEOS aborts a healthy egress
