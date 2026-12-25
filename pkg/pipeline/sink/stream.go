@@ -66,7 +66,6 @@ func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config
 	}
 	p.AddOnStop(func() error {
 		ss.stopMonitors()
-		ss.logAttachedStats()
 		return nil
 	})
 
@@ -209,8 +208,8 @@ func (s *StreamSink) stopMonitors() {
 	}
 }
 
-// logAttachedStats logs the streams whose bin is still in the pipeline as it stops.
-func (s *StreamSink) logAttachedStats() {
+// LogAttachedStats logs the streams whose bin is still in the pipeline. Call it once the pipeline has stopped.
+func (s *StreamSink) LogAttachedStats() {
 	s.mu.Lock()
 	attached := s.attached
 	s.attached = make(map[string]*builder.Stream)
