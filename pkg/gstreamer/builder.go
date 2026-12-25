@@ -23,27 +23,39 @@ import (
 )
 
 func BuildQueue(name string, latency time.Duration, leaky bool) (*gst.Element, error) {
+	queue, _, err := buildQueue(name, latency, leaky)
+	return queue, err
+}
+
+// BuildLeakyQueue builds a queue that leaks downstream, with the monitor of its flow.
+func BuildLeakyQueue(name string, latency time.Duration) (*gst.Element, *LeakyQueueMonitor, error) {
+	return buildQueue(name, latency, true)
+}
+
+func buildQueue(name string, latency time.Duration, leaky bool) (*gst.Element, *LeakyQueueMonitor, error) {
 	queue, err := gst.NewElementWithName("queue", name)
 	if err != nil {
-		return nil, errors.ErrGstPipelineError(err)
+		return nil, nil, errors.ErrGstPipelineError(err)
 	}
 	if latency > 0 {
 		if err = queue.SetProperty("max-size-time", uint64(latency)); err != nil {
-			return nil, errors.ErrGstPipelineError(err)
+			return nil, nil, errors.ErrGstPipelineError(err)
 		}
 		if err = queue.SetProperty("max-size-bytes", uint(0)); err != nil {
-			return nil, errors.ErrGstPipelineError(err)
+			return nil, nil, errors.ErrGstPipelineError(err)
 		}
 		if err = queue.SetProperty("max-size-buffers", uint(0)); err != nil {
-			return nil, errors.ErrGstPipelineError(err)
+			return nil, nil, errors.ErrGstPipelineError(err)
 		}
 	}
+
+	var monitor *LeakyQueueMonitor
 	if leaky {
 		queue.SetArg("leaky", "downstream")
-		NewLeakyQueueMonitor(name, queue)
+		monitor = NewLeakyQueueMonitor(name, queue)
 	}
 
-	return queue, nil
+	return queue, monitor, nil
 }
 
 func BuildAudioRate(name string, tolerance time.Duration) (*gst.Element, error) {

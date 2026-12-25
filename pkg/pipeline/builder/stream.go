@@ -66,6 +66,7 @@ type Stream struct {
 
 	parent         *gstreamer.Bin
 	outputType     types.OutputType
+	queueMonitor   *gstreamer.LeakyQueueMonitor
 	sink           *gst.Element
 	keyframes      *atomic.Uint64
 	reconnections  atomic.Int32
@@ -159,7 +160,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 	stream.Name = utils.NewGuid("")
 	b := sb.Bin.NewBin(stream.Name)
 
-	queue, err := gstreamer.BuildQueue(fmt.Sprintf("queue_%s", stream.Name), sb.latency, true)
+	queue, queueMonitor, err := gstreamer.BuildLeakyQueue(fmt.Sprintf("queue_%s", stream.Name), sb.latency)
 	if err != nil {
 		return nil, errors.ErrGstPipelineError(err)
 	}
@@ -168,11 +169,12 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 	keyframes, failed := &atomic.Uint64{}, &atomic.Bool{}
 
 	ss := &Stream{
-		Conf:       stream,
-		Bin:        b,
-		parent:     sb.Bin,
-		outputType: sb.OutputType,
-		keyframes:  keyframes,
+		Conf:         stream,
+		Bin:          b,
+		parent:       sb.Bin,
+		outputType:   sb.OutputType,
+		queueMonitor: queueMonitor,
+		keyframes:    keyframes,
 	}
 
 	var sink *gst.Element
@@ -371,6 +373,11 @@ func (s *Stream) Stats() (*logging.StreamStats, bool) {
 	}
 
 	return streamStats, true
+}
+
+// QueueMonitor returns the monitor of the stream's queue, which stays readable once the stream is gone.
+func (s *Stream) QueueMonitor() *gstreamer.LeakyQueueMonitor {
+	return s.queueMonitor
 }
 
 // StartMonitor begins polling the sink for outbound progress. If OutBytesTotal

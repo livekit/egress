@@ -39,10 +39,16 @@ type StreamSink struct {
 
 	wd *watchdog.Watchdog
 
-	mu      deadlock.RWMutex
-	streams map[string]*builder.Stream
-	watches map[string]*watchdog.Destination
-	loggers map[string]*logging.CSVLogger[logging.StreamStats]
+	mu            deadlock.RWMutex
+	streams       map[string]*builder.Stream
+	queueMonitors []streamQueueMonitor // one per stream added, removed or not
+	watches       map[string]*watchdog.Destination
+	loggers       map[string]*logging.CSVLogger[logging.StreamStats]
+}
+
+type streamQueueMonitor struct {
+	conf    *config.Stream
+	monitor *gstreamer.LeakyQueueMonitor
 }
 
 func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config.StreamConfig, wd *watchdog.Watchdog) (*StreamSink, error) {
@@ -124,6 +130,7 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 
 	s.mu.Lock()
 	s.streams[stream.Name] = ss
+	s.queueMonitors = append(s.queueMonitors, streamQueueMonitor{conf: stream, monitor: ss.QueueMonitor()})
 	s.watches[stream.Name] = watch
 	if s.conf.Debug.EnableStreamLogging && s.bin.OutputType == types.OutputTypeRTMP {
 		csvLogger, err := logging.NewCSVLogger[logging.StreamStats](stream.Name)
@@ -201,6 +208,29 @@ func (s *StreamSink) stopMonitors() {
 
 	for _, ss := range s.streams {
 		ss.StopMonitor()
+	}
+}
+
+// LogStreamStats logs the queue stats of every stream added. Call it once the pipeline has stopped.
+func (s *StreamSink) LogStreamStats() {
+	s.mu.Lock()
+	queueMonitors := s.queueMonitors
+	s.queueMonitors = nil
+	s.mu.Unlock()
+
+	for _, m := range queueMonitors {
+		stats := m.monitor.Snapshot()
+		if stats.In == 0 {
+			continue
+		}
+		logger.Infow("stream output stats",
+			"url", m.conf.RedactedUrl,
+			"streamID", m.conf.Name,
+			"outputType", s.bin.OutputType,
+			"in", stats.In,
+			"out", stats.Out,
+			"dropped", stats.Dropped(),
+		)
 	}
 }
 
