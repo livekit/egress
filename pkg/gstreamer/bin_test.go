@@ -16,10 +16,12 @@ package gstreamer
 
 import (
 	"testing"
+	"time"
 
 	"github.com/go-gst/go-gst/gst"
 	"github.com/linkdata/deadlock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 )
 
 type sinkRemovalFixture struct {
@@ -97,6 +99,17 @@ func (f *sinkRemovalFixture) teePads(t *testing.T) int {
 	return len(pads)
 }
 
+// play takes the pipeline to PLAYING with sinks that do not wait for data.
+func (f *sinkRemovalFixture) play(t *testing.T) {
+	t.Helper()
+
+	for _, sink := range f.sinks {
+		require.NoError(t, sink.elements[len(sink.elements)-1].SetProperty("async", false))
+	}
+	require.NoError(t, f.pipeline.SetState(gst.StatePlaying))
+	t.Cleanup(func() { _ = f.pipeline.SetState(gst.StateNull) })
+}
+
 func (f *sinkRemovalFixture) inPipeline(sinkName string) bool {
 	_, err := f.pipeline.bin.GetElementByName(sinkName)
 	return err == nil
@@ -108,7 +121,7 @@ func (f *sinkRemovalFixture) errors() []error {
 	return append([]error(nil), f.errs...)
 }
 
-// A sink bin is removed by a pad probe that fires on every buffer, event and query
+// A sink bin is removed by a pad probe that fires on every buffer, downstream event and query
 // crossing the parent's ghost pad. Each firing must find the bin already detached and
 // do nothing; removing it twice makes gst_bin_remove fail on an element the pipeline
 // no longer owns, which used to fail the whole egress and take the healthy sinks with it.
@@ -162,6 +175,43 @@ func TestRemoveSinkBinDetachesAfterFailedRemove(t *testing.T) {
 	require.Nil(t, f.parent.bin.GetStaticPad(padName), "ghost pad left on the parent bin")
 	require.True(t, f.inPipeline("healthy_sink"))
 	require.Empty(t, f.errors(), "a failed removal must not reach the pipeline")
+}
+
+// The sender of an upstream event holds the sink bin's state lock, which the detach needs,
+// so the detach is left to the next buffer, downstream event or query.
+func TestRemoveSinkBinLeavesUpstreamEvents(t *testing.T) {
+	f := newSinkRemovalFixture(t, "failing_sink", "healthy_sink")
+	f.play(t)
+	sink := f.sinks["failing_sink"]
+	pad := f.ghostPad(t, "failing_sink")
+
+	var crossed atomic.Bool
+	pad.AddProbe(gst.PadProbeTypeEventUpstream, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		crossed.Store(true)
+		return gst.PadProbeOK
+	})
+
+	require.NoError(t, f.parent.RemoveSinkBin("failing_sink"))
+
+	sent := make(chan struct{})
+	go func() {
+		sink.bin.SendEvent(gst.NewLatencyEvent(0))
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("latency event blocked on the removal of the sink bin")
+	}
+	require.True(t, crossed.Load(), "precondition: the event crosses the ghost pad")
+	require.True(t, f.inPipeline("failing_sink"), "upstream event detached the sink bin")
+
+	pad.Query(gst.NewLatencyQuery())
+
+	require.False(t, f.inPipeline("failing_sink"), "probe never detached the sink bin")
+	require.Equal(t, gst.StateNull, sink.bin.GetCurrentState())
+	require.True(t, f.inPipeline("healthy_sink"), "removing one sink detached the other")
+	require.Empty(t, f.errors(), "sink removal reported an error to the pipeline")
 }
 
 // RemoveSinkBin is a no-op for a name the bin does not hold, and leaves the
