@@ -40,7 +40,7 @@ func TestRemovedStreamIsFreed(t *testing.T) {
 		}
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && !(freed(sinkFreed) && freed(binFreed)) {
+	for time.Now().Before(deadline) && (!freed(sinkFreed) || !freed(binFreed)) {
 		runtime.GC()
 		time.Sleep(20 * time.Millisecond)
 	}
