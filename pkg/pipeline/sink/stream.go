@@ -41,9 +41,14 @@ type StreamSink struct {
 
 	mu      deadlock.RWMutex
 	streams map[string]*builder.Stream
-	added   []*builder.Stream // every stream added, removed or not
+	added   []streamQueue // the queue of every stream added, removed or not
 	watches map[string]*watchdog.Destination
 	loggers map[string]*logging.CSVLogger[logging.StreamStats]
+}
+
+type streamQueue struct {
+	conf    *config.Stream
+	monitor *gstreamer.LeakyQueueMonitor
 }
 
 func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config.StreamConfig, wd *watchdog.Watchdog) (*StreamSink, error) {
@@ -125,7 +130,7 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 
 	s.mu.Lock()
 	s.streams[stream.Name] = ss
-	s.added = append(s.added, ss)
+	s.added = append(s.added, streamQueue{conf: stream, monitor: ss.QueueMonitor()})
 	s.watches[stream.Name] = watch
 	if s.conf.Debug.EnableStreamLogging && s.bin.OutputType == types.OutputTypeRTMP {
 		csvLogger, err := logging.NewCSVLogger[logging.StreamStats](stream.Name)
@@ -213,14 +218,14 @@ func (s *StreamSink) LogStreamStats() {
 	s.added = nil
 	s.mu.Unlock()
 
-	for _, ss := range added {
-		stats := ss.QueueStats()
+	for _, q := range added {
+		stats := q.monitor.Snapshot()
 		if stats.In == 0 {
 			continue
 		}
 		logger.Infow("stream output stats",
-			"url", ss.Conf.RedactedUrl,
-			"streamID", ss.Conf.Name,
+			"url", q.conf.RedactedUrl,
+			"streamID", q.conf.Name,
 			"outputType", s.bin.OutputType,
 			"in", stats.In,
 			"out", stats.Out,

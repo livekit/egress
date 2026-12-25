@@ -372,9 +372,9 @@ func (s *Stream) Stats() (*logging.StreamStats, bool) {
 	return streamStats, true
 }
 
-// QueueStats is the flow through the stream's queue, which drops what the destination is too slow to take.
-func (s *Stream) QueueStats() gstreamer.QueueStats {
-	return s.queue.Snapshot()
+// QueueMonitor returns the monitor of the stream's queue, which stays readable once the stream is gone.
+func (s *Stream) QueueMonitor() *gstreamer.LeakyQueueMonitor {
+	return s.queue
 }
 
 // StartMonitor begins polling the sink for outbound progress. If OutBytesTotal
