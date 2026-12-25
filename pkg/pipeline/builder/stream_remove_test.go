@@ -20,12 +20,14 @@ import (
 	"time"
 
 	"github.com/go-gst/go-gst/gst"
+	"github.com/linkdata/deadlock"
 	"github.com/stretchr/testify/require"
 )
 
 // A stream removed from a running pipeline has its sink element and its bin freed while the pipeline keeps running.
 func TestRemovedStreamIsFreed(t *testing.T) {
 	initGStreamer(t)
+	disableLockOrderTracking(t)
 
 	sinkFreed, binFreed := removeRunningStream(t)
 
@@ -85,4 +87,18 @@ func padFreed(pad *gst.Pad) <-chan struct{} {
 		return gst.PadProbeOK
 	})
 	return freed
+}
+
+// disableLockOrderTracking stops the deadlock detector recording lock order during the test.
+// Its record keeps every bin whose lock it has ordered reachable.
+func disableLockOrderTracking(t *testing.T) {
+	t.Helper()
+
+	var size int
+	deadlock.Opts.WriteLocked(func() {
+		size, deadlock.Opts.MaxMapSize = deadlock.Opts.MaxMapSize, 0
+	})
+	t.Cleanup(func() {
+		deadlock.Opts.WriteLocked(func() { deadlock.Opts.MaxMapSize = size })
+	})
 }
