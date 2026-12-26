@@ -19,11 +19,92 @@ import (
 	"sort"
 	"time"
 
+	"github.com/linkdata/deadlock"
+
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/pipeline/builder"
 	"github.com/livekit/protocol/logger"
 	lksdk "github.com/livekit/server-sdk-go/v2"
 )
+
+const (
+	lossPointMixer    = "mixer"
+	mediaKindMuxed    = "muxed"
+	mediaLossInterval = 5 * time.Second
+)
+
+// lossKey is the label set of one series of the dropped media counter.
+type lossKey struct {
+	mediaKind  string
+	point      string
+	outputKind string
+}
+
+// lossTotals sums what the leaky queues and the audio mixer have dropped so far, by series.
+func lossTotals(queueLosses []gstreamer.QueueLoss, mixerAudio time.Duration) map[lossKey]time.Duration {
+	totals := map[lossKey]time.Duration{
+		{mediaKind: builder.SourceBinName(lksdk.TrackKindAudio), point: lossPointMixer}: mixerAudio,
+	}
+	for _, q := range queueLosses {
+		key := lossKey{mediaKind: q.Kind, point: string(q.Point)}
+		if key.mediaKind == "" {
+			key.mediaKind = mediaKindMuxed
+		}
+		if q.Point == gstreamer.LossPointOutput {
+			key.outputKind = string(builder.OutputKind(q.Output))
+		}
+		totals[key] += q.DroppedDuration
+	}
+	return totals
+}
+
+// lossRecorder passes on what each series has gained since it last saw it.
+type lossRecorder struct {
+	mu       deadlock.Mutex
+	recorded map[lossKey]time.Duration
+}
+
+func (r *lossRecorder) record(totals map[lossKey]time.Duration, add func(key lossKey, dropped time.Duration)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.recorded == nil {
+		r.recorded = make(map[lossKey]time.Duration)
+	}
+	for key, total := range totals {
+		if dropped := total - r.recorded[key]; dropped > 0 {
+			add(key, dropped)
+			r.recorded[key] = total
+		}
+	}
+}
+
+// recordMediaLoss adds what the pipeline has dropped since the last call to the dropped media counter.
+func (c *Controller) recordMediaLoss() {
+	if c.p == nil || c.monitor == nil {
+		return
+	}
+
+	totals := lossTotals(c.p.QueueLosses(), c.stats.mixerDroppedAudioDuration.Load())
+	c.loss.record(totals, func(key lossKey, dropped time.Duration) {
+		c.monitor.DroppedMedia(string(c.RequestType), key.mediaKind, key.point, key.outputKind, dropped)
+	})
+}
+
+// watchMediaLoss records media loss at an interval until done is closed.
+func (c *Controller) watchMediaLoss(done <-chan struct{}) {
+	ticker := time.NewTicker(mediaLossInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			c.recordMediaLoss()
+		}
+	}
+}
 
 // outputLoss is the media dropped on the way to one output, by how far each drop reaches.
 // The three layers overlap in time, so they are not summed.

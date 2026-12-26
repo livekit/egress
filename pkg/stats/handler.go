@@ -70,6 +70,7 @@ type HandlerMonitor struct {
 	deliveryStallEnds    *prometheus.CounterVec
 	deliveryStallTime    *prometheus.HistogramVec
 	streamDowntime       *prometheus.CounterVec
+	droppedMedia         *prometheus.CounterVec
 }
 
 func NewHandlerMonitor(nodeID, clusterID string) *HandlerMonitor {
@@ -208,6 +209,14 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		ConstLabels: constantLabels,
 	}, destinationLabels)
 
+	m.droppedMedia = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "dropped_media_seconds_total",
+		Help:        "Seconds of media dropped inside the pipeline, by where: ahead of the mix (track_queue, mixer), between the mix and the outputs (post_mixer), or on the way to one output (output, with its output_kind).",
+		ConstLabels: constantLabels,
+	}, []string{labelType, labelMediaKind, labelPoint, labelOutputKind})
+
 	m.uploadsCounter = registerCollector(reg, m.uploadsCounter)
 	m.uploadsResponseTime = registerCollector(reg, m.uploadsResponseTime)
 	m.backupCounter = registerCollector(reg, m.backupCounter)
@@ -223,6 +232,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 	m.deliveryStallEnds = registerCollector(reg, m.deliveryStallEnds)
 	m.deliveryStallTime = registerCollector(reg, m.deliveryStallTime)
 	m.streamDowntime = registerCollector(reg, m.streamDowntime)
+	m.droppedMedia = registerCollector(reg, m.droppedMedia)
 
 	return m
 }
@@ -286,6 +296,15 @@ func (m *HandlerMonitor) DeliveryStallEnded(requestType, outputKind string, stal
 func (m *HandlerMonitor) DeliveryDowntime(requestType, outputKind string, downtime time.Duration) {
 	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
 	m.streamDowntime.With(labels).Add(downtime.Seconds())
+}
+
+func (m *HandlerMonitor) DroppedMedia(requestType, mediaKind, point, outputKind string, dropped time.Duration) {
+	m.droppedMedia.With(prometheus.Labels{
+		labelType:       requestType,
+		labelMediaKind:  mediaKind,
+		labelPoint:      point,
+		labelOutputKind: outputKind,
+	}).Add(dropped.Seconds())
 }
 
 func (m *HandlerMonitor) RegisterSegmentsChannelSizeGauge(nodeID, clusterID, egressID string, channelSizeFunction func() float64) {

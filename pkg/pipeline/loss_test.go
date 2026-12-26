@@ -73,3 +73,40 @@ func TestOutputLossesWithOneEncodedOutput(t *testing.T) {
 		{output: "segment", trackAudio: time.Second, sharedAudio: 2 * time.Second, sharedVideo: 4 * time.Second},
 	}, outputLosses(queueLosses, 0, sinks))
 }
+
+// A queue's loss lands in the series of its place in the pipeline, and a later recording adds only what was gained.
+func TestLossRecorderAddsWhatEachSeriesGained(t *testing.T) {
+	queueLosses := []gstreamer.QueueLoss{
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointTrack, Kind: "video", Track: "TR_a_0"}, 2*time.Second),
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointTrack, Kind: "video", Track: "TR_b_0"}, time.Second),
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointShared, Kind: "audio"}, 2*time.Second),
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointOutput, Kind: "audio", Output: "stream"}, 100*time.Millisecond),
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointOutput, Kind: "video", Output: "segment"}, 200*time.Millisecond),
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointOutput, Output: "stream", Destination: "slow"}, 10*time.Second),
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointOutput, Output: "stream", Destination: "healthy"}, 0),
+		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointOutput, Kind: "video", Output: "image_1"}, 30*time.Second),
+	}
+
+	var recorder lossRecorder
+	added := make(map[lossKey]time.Duration)
+	add := func(key lossKey, dropped time.Duration) { added[key] += dropped }
+
+	recorder.record(lossTotals(queueLosses, 500*time.Millisecond), add)
+	require.Equal(t, map[lossKey]time.Duration{
+		{mediaKind: "video", point: "track_queue"}:                    3 * time.Second,
+		{mediaKind: "audio", point: "mixer"}:                          500 * time.Millisecond,
+		{mediaKind: "audio", point: "post_mixer"}:                     2 * time.Second,
+		{mediaKind: "audio", point: "output", outputKind: "stream"}:   100 * time.Millisecond,
+		{mediaKind: "video", point: "output", outputKind: "segments"}: 200 * time.Millisecond,
+		{mediaKind: "muxed", point: "output", outputKind: "stream"}:   10 * time.Second,
+		{mediaKind: "video", point: "output", outputKind: "images"}:   30 * time.Second,
+	}, added)
+
+	clear(added)
+	queueLosses[5].DroppedDuration += time.Second
+	recorder.record(lossTotals(queueLosses, 750*time.Millisecond), add)
+	require.Equal(t, map[lossKey]time.Duration{
+		{mediaKind: "muxed", point: "output", outputKind: "stream"}: time.Second,
+		{mediaKind: "audio", point: "mixer"}:                        250 * time.Millisecond,
+	}, added)
+}

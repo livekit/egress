@@ -165,6 +165,24 @@ func TakesRawVideo(sinkName string) bool {
 	return strings.HasPrefix(sinkName, "image")
 }
 
+// OutputKind is the kind of output the named sink bin writes, empty for a bin that is not an output.
+func OutputKind(sinkName string) types.EgressType {
+	switch {
+	case TakesRawVideo(sinkName):
+		return types.EgressTypeImages
+	case sinkName == "segment":
+		return types.EgressTypeSegments
+	case sinkName == "file", sinkName == mcapBinName:
+		return types.EgressTypeFile
+	case sinkName == "stream":
+		return types.EgressTypeStream
+	case sinkName == "websocket":
+		return types.EgressTypeWebsocket
+	default:
+		return ""
+	}
+}
+
 // trackQueueTag tags an input queue as a loss point ahead of the mix, named after the bin it is built in:
 // one track's bin, or the web source's audio or video bin.
 func trackQueueTag(kind string, bin *gstreamer.Bin) gstreamer.QueueTag {

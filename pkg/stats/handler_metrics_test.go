@@ -200,6 +200,33 @@ func TestHandlerMonitor_ExportsDeliveryWatchdog(t *testing.T) {
 	require.Equal(t, map[string]float64{"stream": 4.5, "segments": 4}, byKind)
 }
 
+func TestHandlerMonitor_ExportsDroppedMedia(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := newHandlerMonitor("node", "cluster", reg)
+
+	m.DroppedMedia("room_composite", "video", "track_queue", "", 2*time.Second)
+	m.DroppedMedia("room_composite", "video", "track_queue", "", 500*time.Millisecond)
+	m.DroppedMedia("room_composite", "muxed", "output", "stream", 4*time.Second)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var dropped *dto.MetricFamily
+	for _, f := range FilterHandlerFamilies(families) {
+		if f.GetName() == "livekit_egress_dropped_media_seconds_total" {
+			dropped = f
+		}
+	}
+	require.NotNil(t, dropped)
+
+	byPoint := map[string]float64{}
+	for _, metric := range dropped.Metric {
+		labels := labelMap(metric)
+		require.Equal(t, "room_composite", labels["type"])
+		byPoint[labels["media_kind"]+"/"+labels["point"]+"/"+labels["output_kind"]] = metric.Counter.GetValue()
+	}
+	require.Equal(t, map[string]float64{"video/track_queue/": 2.5, "muxed/output/stream": 4}, byPoint)
+}
+
 func TestNewHandlerMonitor_ReusesExistingCollectors(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m1 := newHandlerMonitor("node", "cluster", reg)
