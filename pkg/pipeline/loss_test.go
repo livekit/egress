@@ -41,10 +41,10 @@ func TestOutputLossesWithSeveralOutputs(t *testing.T) {
 		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointOutput, Output: "stream", Destination: "healthy"}, 0),
 		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointOutput, Kind: "video", Output: "image_1"}, 30*time.Second),
 	}
-	outputs := map[string][]string{
-		"file":    {"audio", "video"},
-		"stream":  {"audio", "video"},
-		"image_1": {"audio", "video"},
+	sinks := []gstreamer.SinkLinks{
+		{Sink: "file", Sources: []string{"audio", "video"}},
+		{Sink: "stream", Sources: []string{"audio", "video"}},
+		{Sink: "image_1", Sources: []string{"audio", "video"}},
 	}
 	const mixerAudio = 500 * time.Millisecond
 
@@ -53,7 +53,7 @@ func TestOutputLossesWithSeveralOutputs(t *testing.T) {
 		{output: "image_1", trackVideo: 3 * time.Second, branch: 30 * time.Second},
 		{output: "stream", destination: "healthy", trackAudio: mixerAudio, trackVideo: 3 * time.Second, branch: 300 * time.Millisecond},
 		{output: "stream", destination: "slow", trackAudio: mixerAudio, trackVideo: 3 * time.Second, branch: 10*time.Second + 300*time.Millisecond},
-	}, outputLosses(queues, mixerAudio, outputs))
+	}, outputLosses(queues, mixerAudio, sinks))
 }
 
 // The queue at the tail of a source bin is ahead of the only encoded output, and not of an output that takes raw video.
@@ -63,13 +63,13 @@ func TestOutputLossesWithOneEncodedOutput(t *testing.T) {
 		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointShared, Kind: "audio"}, 2*time.Second),
 		queueLoss(gstreamer.QueueTag{Point: gstreamer.LossPointShared, Kind: "video"}, 4*time.Second),
 	}
-	outputs := map[string][]string{
-		"segment": {"audio", "video"},
-		"image_1": {"video"},
+	sinks := []gstreamer.SinkLinks{
+		{Sink: "segment", Sources: []string{"audio", "video"}},
+		{Sink: "image_1", Sources: []string{"video"}},
 	}
 
 	require.Equal(t, []outputLoss{
 		{output: "image_1"},
 		{output: "segment", trackAudio: time.Second, sharedAudio: 2 * time.Second, sharedVideo: 4 * time.Second},
-	}, outputLosses(queues, 0, outputs))
+	}, outputLosses(queues, 0, sinks))
 }

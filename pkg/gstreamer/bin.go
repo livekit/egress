@@ -97,25 +97,31 @@ func (b *Bin) QueueLosses() []QueueLoss {
 	return b.monitors.Losses()
 }
 
-// Outputs returns the bin's sink bins by name, each with the names of the source bins linked to it.
-func (b *Bin) Outputs() map[string][]string {
+// SinkLinks names a sink bin and the source bins linked to it.
+type SinkLinks struct {
+	Sink    string
+	Sources []string
+}
+
+// SinkLinks returns each of the bin's sink bins with the source bins linked to it.
+func (b *Bin) SinkLinks() []SinkLinks {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	outputs := make(map[string][]string, len(b.sinks))
+	links := make([]SinkLinks, 0, len(b.sinks))
 	for _, sink := range b.sinks {
-		name := sink.bin.GetName()
-		outputs[name] = nil
+		link := SinkLinks{Sink: sink.bin.GetName()}
 		for _, src := range b.srcs {
 			src.mu.Lock()
-			_, linked := src.pads[name]
+			_, linked := src.pads[link.Sink]
 			src.mu.Unlock()
 			if linked {
-				outputs[name] = append(outputs[name], src.bin.GetName())
+				link.Sources = append(link.Sources, src.bin.GetName())
 			}
 		}
+		links = append(links, link)
 	}
-	return outputs
+	return links
 }
 
 func (b *Bin) GetName() string {

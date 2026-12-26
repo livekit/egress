@@ -82,40 +82,41 @@ func sumByLayer(queues []gstreamer.QueueLoss, mixerAudio time.Duration) layerTot
 	return t
 }
 
-// lossTo is the loss ahead of the named output and on its link queues. sources names the source bins linked to it.
-func (t layerTotals) lossTo(output string, sources []string) outputLoss {
-	loss := outputLoss{output: output, branch: t.output[output]}
+// lossTo is the loss ahead of the output the sink bin writes and on its link queues.
+func (t layerTotals) lossTo(sink gstreamer.SinkLinks) outputLoss {
+	loss := outputLoss{output: sink.Sink, branch: t.output[sink.Sink]}
 
-	takesVideo := slices.Contains(sources, videoSource)
+	takesVideo := slices.Contains(sink.Sources, videoSource)
 	if takesVideo {
 		loss.trackVideo = t.track[videoSource]
 	}
-	if builder.TakesRawVideo(output) {
+	if builder.TakesRawVideo(sink.Sink) {
 		// raw video leaves ahead of the encoder: no audio, and no shared queue
 		return loss
 	}
 	if takesVideo {
 		loss.sharedVideo = t.shared[videoSource]
 	}
-	if slices.Contains(sources, audioSource) {
+	if slices.Contains(sink.Sources, audioSource) {
 		loss.trackAudio, loss.sharedAudio = t.track[audioSource], t.shared[audioSource]
 	}
 	return loss
 }
 
-// outputLosses maps what the leaky queues and the audio mixer dropped onto the outputs that went without it,
-// one entry per destination for an output that has several. outputs names the source bins linked to each sink bin.
-func outputLosses(queues []gstreamer.QueueLoss, mixerAudio time.Duration, outputs map[string][]string) []outputLoss {
+// outputLosses returns what each output went without: one entry per sink bin, or per destination of a sink with several.
+// queues is what each leaky queue dropped and mixerAudio what the audio mixer discarded. sinks lists the sink bins
+// with the source bins (audio, video) linked to each: an output takes the loss of the media it is linked to.
+func outputLosses(queues []gstreamer.QueueLoss, mixerAudio time.Duration, sinks []gstreamer.SinkLinks) []outputLoss {
 	totals := sumByLayer(queues, mixerAudio)
 
 	var losses []outputLoss
-	for output, sources := range outputs {
-		loss := totals.lossTo(output, sources)
-		if len(totals.destination[output]) == 0 {
+	for _, sink := range sinks {
+		loss := totals.lossTo(sink)
+		if len(totals.destination[sink.Sink]) == 0 {
 			losses = append(losses, loss)
 			continue
 		}
-		for destination, dropped := range totals.destination[output] {
+		for destination, dropped := range totals.destination[sink.Sink] {
 			to := loss
 			to.destination = destination
 			to.branch += dropped
@@ -157,7 +158,7 @@ func (c *Controller) logMediaLoss() {
 		)
 	}
 
-	for _, loss := range outputLosses(queues, c.stats.mixerDroppedAudioDuration.Load(), c.p.Outputs()) {
+	for _, loss := range outputLosses(queues, c.stats.mixerDroppedAudioDuration.Load(), c.p.SinkLinks()) {
 		if !loss.any() {
 			continue
 		}
