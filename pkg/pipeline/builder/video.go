@@ -165,7 +165,8 @@ func TakesRawVideo(sinkName string) bool {
 	return strings.HasPrefix(sinkName, "image")
 }
 
-// trackQueueTag places an input queue of the given kind, in the bin of one track or of the web source, ahead of the mix.
+// trackQueueTag tags an input queue as a loss point ahead of the mix, named after the bin it is built in:
+// one track's bin, or the web source's audio or video bin.
 func trackQueueTag(kind string, bin *gstreamer.Bin) gstreamer.QueueTag {
 	return gstreamer.QueueTag{
 		Point: gstreamer.LossPointTrack,

@@ -281,7 +281,7 @@ const (
 	LossPointOutput LossPoint = "output"
 )
 
-// QueueTag places a leaky queue in the pipeline.
+// QueueTag records where a leaky queue sits in the pipeline and what it carries.
 type QueueTag struct {
 	Point LossPoint
 	// Kind is the source bin the media comes from, audio or video. It is empty once the two are muxed.

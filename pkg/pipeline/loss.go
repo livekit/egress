@@ -52,9 +52,14 @@ var (
 
 // layerTotals is what the leaky queues and the audio mixer dropped, summed by how far each drop reaches.
 type layerTotals struct {
-	track, shared map[string]time.Duration            // by kind
-	output        map[string]time.Duration            // by output, on its link queues
-	destination   map[string]map[string]time.Duration // by output, then destination
+	// single tracks' media lost ahead of the mix, summed over every track of a kind: {"audio": 2s, "video": 500ms}
+	track map[string]time.Duration
+	// mixed audio and composed video lost past the mix, ahead of the split: {"audio": 1s, "video": 4s}
+	shared map[string]time.Duration
+	// on the link queues into a sink bin: {"stream": 300ms, "image_<id>": 30s}
+	output map[string]time.Duration
+	// on a stream destination's own queue, by sink bin then stream name: {"stream": {"<stream name>": 10s}}
+	destination map[string]map[string]time.Duration
 }
 
 func sumByLayer(queues []gstreamer.QueueLoss, mixerAudio time.Duration) layerTotals {
