@@ -15,6 +15,7 @@
 package pipeline
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -44,60 +45,80 @@ func (l outputLoss) any() bool {
 	return l.trackAudio+l.trackVideo+l.sharedAudio+l.sharedVideo+l.branch > 0
 }
 
-// outputLosses maps what the leaky queues and the audio mixer dropped onto the outputs that went without it.
-// outputs names the source bins linked to each sink bin.
-func outputLosses(queues []gstreamer.QueueLoss, mixerAudio time.Duration, outputs map[string][]string) []outputLoss {
-	audio := builder.SourceBinName(lksdk.TrackKindAudio)
-	video := builder.SourceBinName(lksdk.TrackKindVideo)
+var (
+	audioSource = builder.SourceBinName(lksdk.TrackKindAudio)
+	videoSource = builder.SourceBinName(lksdk.TrackKindVideo)
+)
 
-	type branch struct{ output, destination string }
-	track := map[string]time.Duration{audio: mixerAudio}
-	shared := make(map[string]time.Duration)
-	branches := make(map[branch]time.Duration)
-	destinations := make(map[string][]string)
+// layerTotals is what the leaky queues and the audio mixer dropped, summed by how far each drop reaches.
+type layerTotals struct {
+	track, shared map[string]time.Duration            // by kind
+	output        map[string]time.Duration            // by output, on its link queues
+	destination   map[string]map[string]time.Duration // by output, then destination
+}
 
+func sumByLayer(queues []gstreamer.QueueLoss, mixerAudio time.Duration) layerTotals {
+	t := layerTotals{
+		track:       map[string]time.Duration{audioSource: mixerAudio},
+		shared:      make(map[string]time.Duration),
+		output:      make(map[string]time.Duration),
+		destination: make(map[string]map[string]time.Duration),
+	}
 	for _, q := range queues {
-		switch q.Point {
-		case gstreamer.LossPointTrack:
-			track[q.Kind] += q.DroppedDuration
-		case gstreamer.LossPointShared:
-			shared[q.Kind] += q.DroppedDuration
-		case gstreamer.LossPointOutput:
-			key := branch{q.Output, q.Destination}
-			if _, ok := branches[key]; !ok && q.Destination != "" {
-				destinations[q.Output] = append(destinations[q.Output], q.Destination)
+		switch {
+		case q.Point == gstreamer.LossPointTrack:
+			t.track[q.Kind] += q.DroppedDuration
+		case q.Point == gstreamer.LossPointShared:
+			t.shared[q.Kind] += q.DroppedDuration
+		case q.Point == gstreamer.LossPointOutput && q.Destination == "":
+			t.output[q.Output] += q.DroppedDuration
+		case q.Point == gstreamer.LossPointOutput:
+			if t.destination[q.Output] == nil {
+				t.destination[q.Output] = make(map[string]time.Duration)
 			}
-			branches[key] += q.DroppedDuration
+			t.destination[q.Output][q.Destination] += q.DroppedDuration
 		}
 	}
+	return t
+}
+
+// lossTo is the loss ahead of the named output and on its link queues. sources names the source bins linked to it.
+func (t layerTotals) lossTo(output string, sources []string) outputLoss {
+	loss := outputLoss{output: output, branch: t.output[output]}
+
+	takesVideo := slices.Contains(sources, videoSource)
+	if takesVideo {
+		loss.trackVideo = t.track[videoSource]
+	}
+	if builder.TakesRawVideo(output) {
+		// raw video leaves ahead of the encoder: no audio, and no shared queue
+		return loss
+	}
+	if takesVideo {
+		loss.sharedVideo = t.shared[videoSource]
+	}
+	if slices.Contains(sources, audioSource) {
+		loss.trackAudio, loss.sharedAudio = t.track[audioSource], t.shared[audioSource]
+	}
+	return loss
+}
+
+// outputLosses maps what the leaky queues and the audio mixer dropped onto the outputs that went without it,
+// one entry per destination for an output that has several. outputs names the source bins linked to each sink bin.
+func outputLosses(queues []gstreamer.QueueLoss, mixerAudio time.Duration, outputs map[string][]string) []outputLoss {
+	totals := sumByLayer(queues, mixerAudio)
 
 	var losses []outputLoss
 	for output, sources := range outputs {
-		loss := outputLoss{
-			output: output,
-			branch: branches[branch{output: output}],
-		}
-		raw := builder.TakesRawVideo(output)
-		for _, source := range sources {
-			switch {
-			case source == video:
-				loss.trackVideo = track[video]
-				if !raw {
-					loss.sharedVideo = shared[video]
-				}
-			case source == audio && !raw:
-				loss.trackAudio, loss.sharedAudio = track[audio], shared[audio]
-			}
-		}
-
-		if len(destinations[output]) == 0 {
+		loss := totals.lossTo(output, sources)
+		if len(totals.destination[output]) == 0 {
 			losses = append(losses, loss)
 			continue
 		}
-		for _, destination := range destinations[output] {
+		for destination, dropped := range totals.destination[output] {
 			to := loss
 			to.destination = destination
-			to.branch += branches[branch{output, destination}]
+			to.branch += dropped
 			losses = append(losses, to)
 		}
 	}
