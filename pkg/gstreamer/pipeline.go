@@ -54,6 +54,7 @@ func NewPipeline(name string, latency time.Duration, live bool, callbacks *Callb
 			bin:          pipeline.Bin,
 			latency:      latency,
 			live:         live,
+			monitors:     &QueueMonitors{},
 			queues:       make(map[string]*gst.Element),
 		},
 		loop: glib.NewMainLoop(glib.MainContextDefault(), false),

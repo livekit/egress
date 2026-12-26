@@ -51,7 +51,11 @@ func BuildImageBin(c *config.ImageConfig, pipeline *gstreamer.Pipeline, p *confi
 		}
 	}
 
-	queue, err := gstreamer.BuildQueue(fmt.Sprintf("image_queue_%s", c.Id), imageQueueLatency, true)
+	queue, err := b.BuildQueue(fmt.Sprintf("image_queue_%s", c.Id), imageQueueLatency, true, gstreamer.QueueTag{
+		Point:  gstreamer.LossPointOutput,
+		Kind:   videoBinName,
+		Output: b.GetName(),
+	})
 	if err != nil {
 		return nil, err
 	}

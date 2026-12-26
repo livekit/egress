@@ -131,7 +131,10 @@ func BuildVideoBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, setVi
 			return tee.GetRequestPad("src_%u")
 		}
 	} else if len(p.GetEncodedOutputs()) > 0 {
-		queue, err := b.buildVideoQueue("video_queue")
+		queue, err := b.buildVideoQueue(b.bin, "video_queue", gstreamer.QueueTag{
+			Point: gstreamer.LossPointShared,
+			Kind:  videoBinName,
+		})
 		if err != nil {
 			return err
 		}
@@ -145,7 +148,7 @@ func BuildVideoBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, setVi
 	}
 
 	b.bin.SetGetSinkPad(func(name string) *gst.Pad {
-		if strings.HasPrefix(name, "image") {
+		if TakesRawVideo(name) {
 			return b.rawVideoTee.GetRequestPad("src_%u")
 		} else if getPad != nil {
 			return getPad()
@@ -155,6 +158,20 @@ func BuildVideoBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, setVi
 	})
 
 	return pipeline.AddSourceBin(b.bin)
+}
+
+// TakesRawVideo reports whether the named sink bin takes video ahead of the encoder, and no audio.
+func TakesRawVideo(sinkName string) bool {
+	return strings.HasPrefix(sinkName, "image")
+}
+
+// trackQueueTag places an input queue of the given kind, in the bin of one track or of the web source, ahead of the mix.
+func trackQueueTag(kind string, bin *gstreamer.Bin) gstreamer.QueueTag {
+	return gstreamer.QueueTag{
+		Point: gstreamer.LossPointTrack,
+		Kind:  kind,
+		Track: bin.GetName(),
+	}
 }
 
 // SourceBinName is the name of the bin that carries tracks of a kind to the outputs.
@@ -258,8 +275,8 @@ func (b *VideoBin) onTrackRemoved(trackID string) {
 	}
 }
 
-func (b *VideoBin) buildVideoQueue(name string) (*gst.Element, error) {
-	queue, err := gstreamer.BuildQueue(name, b.conf.Latency.PipelineLatency, b.conf.Live)
+func (b *VideoBin) buildVideoQueue(bin *gstreamer.Bin, name string, tag gstreamer.QueueTag) (*gst.Element, error) {
+	queue, err := bin.BuildQueue(name, b.conf.Latency.PipelineLatency, b.conf.Live, tag)
 	if err != nil {
 		return nil, errors.ErrGstPipelineError(err)
 	}
@@ -436,7 +453,7 @@ func (b *VideoBin) buildWebInput() error {
 		return errors.ErrGstPipelineError(err)
 	}
 
-	videoQueue, err := b.buildVideoQueue("video_input_queue")
+	videoQueue, err := b.buildVideoQueue(b.bin, "video_input_queue", trackQueueTag(videoBinName, b.bin))
 	if err != nil {
 		return err
 	}
@@ -1388,7 +1405,7 @@ func (b *VideoBin) addDecodedVideoSink() error {
 }
 
 func (b *VideoBin) addVideoConverter(bin *gstreamer.Bin, name string, screenShare bool) error {
-	videoQueue, err := b.buildVideoQueue("video_input_queue")
+	videoQueue, err := b.buildVideoQueue(bin, "video_input_queue", trackQueueTag(videoBinName, bin))
 	if err != nil {
 		return err
 	}
