@@ -87,7 +87,8 @@ func sumByLayer(queues []gstreamer.QueueLoss, mixerAudio time.Duration) layerTot
 	return t
 }
 
-// lossTo is the loss ahead of the output the sink bin writes and on its link queues.
+// lossTo is one sink bin's row: the track and shared loss of the media linked to it, plus the loss on its own
+// link queues. A stream destination's own queue is added by the caller.
 func (t layerTotals) lossTo(sink gstreamer.SinkLinks) outputLoss {
 	loss := outputLoss{output: sink.Sink, branch: t.output[sink.Sink]}
 
