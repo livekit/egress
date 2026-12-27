@@ -16,7 +16,7 @@ tool github.com/maxbrunsfeld/counterfeiter/v6
 require (
 	github.com/Shopify/toxiproxy/v2 v2.12.0
 	github.com/aws/smithy-go v1.28.11
-	github.com/chromedp/cdproto v0.161.4
+	github.com/chromedp/cdproto v0.161.7
 	github.com/chromedp/chromedp v0.24.8
 	github.com/foxglove/mcap/go/mcap v1.10.0
 	github.com/frostbyte73/core v0.1.1
