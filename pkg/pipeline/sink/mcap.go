@@ -72,10 +72,7 @@ func newMCAPSink(
 	wd *watchdog.Watchdog,
 	startedAt func() int64,
 ) (*MCAPSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
-	if err != nil {
-		return nil, err
-	}
+	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
 
 	s := &MCAPSink{
 		FileConfig: o,
@@ -89,9 +86,11 @@ func newMCAPSink(
 		events:     newMCAPEventLog(),
 	}
 	watch := wd.Attach(types.EgressTypeFile, string(o.OutputType))
-	if s.mcapBin, err = builder.BuildMCAPBin(p, conf, s.writeSample, s.trackRemoved, s.trackEnded, watch.Input); err != nil {
+	mcapBin, err := builder.BuildMCAPBin(p, conf, s.writeSample, s.trackRemoved, s.trackEnded, watch.Input)
+	if err != nil {
 		return nil, err
 	}
+	s.mcapBin = mcapBin
 	s.base = &base{bin: s.mcapBin.Bin}
 	return s, nil
 }

@@ -96,7 +96,7 @@ func TestUploadErrorMessage(t *testing.T) {
 					}))
 					defer server.Close()
 
-					err := upload(t, p.conf(server.URL))
+					err := upload(p.conf(server.URL))
 					if r.want == "" {
 						require.NoError(t, err)
 						return
@@ -123,7 +123,7 @@ func TestUploadErrorMessageNoResponse(t *testing.T) {
 	endpoint := "http://" + listener.Addr().String()
 	require.NoError(t, listener.Close())
 
-	err = upload(t, &config.StorageConfig{S3: &storage.S3Config{
+	err = upload(&config.StorageConfig{S3: &storage.S3Config{
 		AccessKey: "test", Secret: "test", Region: "us-east-1", Bucket: "bucket",
 		Endpoint: endpoint, ForcePathStyle: true, MaxRetries: 1,
 	}})
@@ -145,15 +145,14 @@ func TestUploadErrorMessageTokenRequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = upload(t, &config.StorageConfig{GCP: &storage.GCPConfig{
+	err = upload(&config.StorageConfig{GCP: &storage.GCPConfig{
 		CredentialsJSON: string(credentials), Bucket: "bucket", Endpoint: "https://127.0.0.1:1",
 	}})
 	require.EqualError(t, err, "GCP upload failed: 400 invalid_grant")
 }
 
-func upload(t *testing.T, conf *config.StorageConfig) error {
-	u, err := New(conf, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
-	require.NoError(t, err)
-	_, _, err = u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
+func upload(conf *config.StorageConfig) error {
+	u := New(conf, nil, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
+	_, _, err := u.Upload("uploader_test.go", "uploader_test.go", "text/plain", false)
 	return err
 }

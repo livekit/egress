@@ -107,10 +107,7 @@ func newSegmentSink(
 	monitor *stats.HandlerMonitor,
 	wd *watchdog.Watchdog,
 ) (*SegmentSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
-	if err != nil {
-		return nil, err
-	}
+	u := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
 
 	playlistName := path.Join(o.LocalDir, o.PlaylistFilename)
 	playlist, err := m3u8.NewEventPlaylistWriter(playlistName, o.SegmentDuration, o.InitSegmentFilename)

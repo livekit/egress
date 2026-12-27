@@ -239,8 +239,7 @@ func newUploadingSegmentSink(t *testing.T, primary, backup *config.StorageConfig
 
 	info := &livekit.EgressInfo{}
 	pipelineConf := &config.PipelineConfig{Info: info}
-	u, err := uploader.New(primary, backup, nil, nil, pipelineConf)
-	require.NoError(t, err)
+	u := uploader.New(primary, backup, nil, nil, pipelineConf)
 
 	conf := &config.SegmentConfig{
 		SegmentsInfo:         &livekit.SegmentsInfo{},
