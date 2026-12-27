@@ -62,14 +62,14 @@ type layerTotals struct {
 	destination map[string]map[string]time.Duration
 }
 
-func sumByLayer(queues []gstreamer.QueueLoss, mixerAudio time.Duration) layerTotals {
+func sumByLayer(queueLosses []gstreamer.QueueLoss, mixerAudio time.Duration) layerTotals {
 	t := layerTotals{
 		track:       map[string]time.Duration{audioSource: mixerAudio},
 		shared:      make(map[string]time.Duration),
 		output:      make(map[string]time.Duration),
 		destination: make(map[string]map[string]time.Duration),
 	}
-	for _, q := range queues {
+	for _, q := range queueLosses {
 		switch {
 		case q.Point == gstreamer.LossPointTrack:
 			t.track[q.Kind] += q.DroppedDuration
@@ -110,10 +110,10 @@ func (t layerTotals) lossTo(sink gstreamer.SinkLinks) outputLoss {
 }
 
 // outputLosses returns what each output went without: one entry per sink bin, or per destination of a sink with several.
-// queues is what each leaky queue dropped and mixerAudio what the audio mixer discarded. sinks lists the sink bins
+// queueLosses is what each leaky queue dropped and mixerAudio what the audio mixer discarded. sinks lists the sink bins
 // with the source bins (audio, video) linked to each: an output takes the loss of the media it is linked to.
-func outputLosses(queues []gstreamer.QueueLoss, mixerAudio time.Duration, sinks []gstreamer.SinkLinks) []outputLoss {
-	totals := sumByLayer(queues, mixerAudio)
+func outputLosses(queueLosses []gstreamer.QueueLoss, mixerAudio time.Duration, sinks []gstreamer.SinkLinks) []outputLoss {
+	totals := sumByLayer(queueLosses, mixerAudio)
 
 	var losses []outputLoss
 	for _, sink := range sinks {
@@ -145,8 +145,8 @@ func (c *Controller) logMediaLoss() {
 		return
 	}
 
-	queues := c.p.QueueLosses()
-	for _, q := range queues {
+	queueLosses := c.p.QueueLosses()
+	for _, q := range queueLosses {
 		if q.Dropped == 0 {
 			continue
 		}
@@ -164,7 +164,7 @@ func (c *Controller) logMediaLoss() {
 		)
 	}
 
-	for _, loss := range outputLosses(queues, c.stats.mixerDroppedAudioDuration.Load(), c.p.SinkLinks()) {
+	for _, loss := range outputLosses(queueLosses, c.stats.mixerDroppedAudioDuration.Load(), c.p.SinkLinks()) {
 		if !loss.any() {
 			continue
 		}
