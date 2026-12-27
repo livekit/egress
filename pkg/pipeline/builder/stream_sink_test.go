@@ -74,12 +74,55 @@ func TestFirstErrorIsNotADeliveryStall(t *testing.T) {
 	require.Empty(t, reason)
 }
 
+// A stream that fails while another output is still waiting for data does not keep the pipeline from PLAYING.
+func TestStreamFailureDuringStartup(t *testing.T) {
+	initGStreamer(t)
+
+	p, sb, ss := newAudioStream(t, closedRTMPUrl(t), true)
+
+	sibling := sb.Bin.NewBin("sibling")
+	queue, err := gst.NewElement("queue")
+	require.NoError(t, err)
+	fakeSink, err := gst.NewElement("fakesink")
+	require.NoError(t, err)
+	require.NoError(t, sibling.AddElements(queue, fakeSink))
+	require.NoError(t, sb.Bin.AddSinkBin(sibling))
+
+	var failed, playing core.Fuse
+	queue.GetStaticPad("src").AddProbe(gst.PadProbeTypeBuffer, func(*gst.Pad, *gst.PadProbeInfo) gst.PadProbeReturn {
+		<-failed.Watch()
+		return gst.PadProbeRemove
+	})
+	t.Cleanup(func() { failed.Break() })
+
+	runStream(t, p, sb, func(msg *gst.Message) {
+		switch msg.Type() {
+		case gst.MessageError:
+			require.Contains(t, msg.Source(), ss.Conf.Name)
+			require.False(t, playing.IsBroken(), "precondition: the stream fails during startup")
+			require.NoError(t, sb.Bin.RemoveSinkBin(ss.Conf.Name))
+			failed.Break()
+		case gst.MessageStateChanged:
+			if _, state := msg.ParseStateChanged(); msg.Source() == p.GetName() && state == gst.StatePlaying {
+				playing.Break()
+			}
+		}
+	})
+
+	select {
+	case <-playing.Watch():
+	case <-time.After(5 * time.Second):
+		require.True(t, failed.IsBroken(), "the stream error did not reach the watch")
+		t.Fatal("pipeline did not reach PLAYING")
+	}
+}
+
 // Resetting one stream while the muxer is pushing leaves the other outputs running, and EOS still ends the pipeline.
 // The source is not synced to the clock, so a push lands in practically every reset.
 func TestResetKeepsOtherOutputsRunning(t *testing.T) {
 	initGStreamer(t)
 
-	p, sb, ss := newAudioStream(t, closedRTMPUrl(t))
+	p, sb, ss := newAudioStream(t, closedRTMPUrl(t), false)
 
 	var received atomic.Int64
 	sibling := sb.Bin.NewBin("sibling")
@@ -125,7 +168,7 @@ func TestResetReconnectsStream(t *testing.T) {
 	initGStreamer(t)
 
 	server := startRTMPTestServer(t)
-	p, sb, ss := newAudioStream(t, server.url())
+	p, sb, ss := newAudioStream(t, server.url(), false)
 
 	var disconnects atomic.Int32
 	runStream(t, p, sb, func(msg *gst.Message) {
@@ -146,8 +189,8 @@ func TestResetReconnectsStream(t *testing.T) {
 	server.requireAudio(t, 3)
 }
 
-// newAudioStream returns a pipeline that sends unsynced test audio to an RTMP stream. runStream starts it.
-func newAudioStream(t *testing.T, url string) (*gstreamer.Pipeline, *StreamBin, *Stream) {
+// newAudioStream returns a pipeline that sends test audio to an RTMP stream, unsynced unless live. runStream starts it.
+func newAudioStream(t *testing.T, url string, live bool) (*gstreamer.Pipeline, *StreamBin, *Stream) {
 	t.Helper()
 
 	p, err := gstreamer.NewPipeline("stream_reset", 0, true, &gstreamer.Callbacks{})
@@ -157,6 +200,7 @@ func newAudioStream(t *testing.T, url string) (*gstreamer.Pipeline, *StreamBin, 
 	src, err := gst.NewElement("audiotestsrc")
 	require.NoError(t, err)
 	require.NoError(t, src.SetProperty("samplesperbuffer", 64))
+	require.NoError(t, src.SetProperty("is-live", live))
 	caps, err := gst.NewElement("capsfilter")
 	require.NoError(t, err)
 	require.NoError(t, caps.SetProperty("caps", gst.NewCapsFromString(
