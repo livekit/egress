@@ -17,6 +17,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -193,6 +194,91 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	require.EqualValues(t, 1, activeCount-activeCountBefore)
 	require.GreaterOrEqual(t, activeSum-activeSumBefore, requestAge.Seconds())
 	require.Less(t, activeSum-activeSumBefore, (requestAge + time.Minute).Seconds())
+}
+
+// A stream whose destination refuses the connection fails on its own: the egress becomes active and completes its file.
+func TestStreamFailureKeepsOtherOutputs(t *testing.T) {
+	for _, test := range []struct {
+		protocol livekit.StreamProtocol
+		network  string
+		url      string
+	}{
+		{livekit.StreamProtocol_RTMP, "tcp", "rtmp://%s/live/key"},
+		{livekit.StreamProtocol_SRT, "udp", "srt://%s"},
+	} {
+		t.Run(test.protocol.String(), func(t *testing.T) {
+			tmpDir := t.TempDir()
+			outputPath := filepath.Join(tmpDir, "out.mp4")
+			conf, err := config.NewPipelineConfig(
+				fmt.Sprintf("tmp_dir: %s\ntemplate_base: http://localhost", tmpDir),
+				&rpc.StartEgressRequest{
+					EgressId: "EG_streamFailureTest",
+					Token:    "token",
+					WsUrl:    "wss://test",
+					Request: &rpc.StartEgressRequest_RoomComposite{
+						RoomComposite: &livekit.RoomCompositeEgressRequest{
+							RoomName:    "controller-test",
+							AudioOnly:   true,
+							FileOutputs: []*livekit.EncodedFileOutput{{Filepath: outputPath}},
+							StreamOutputs: []*livekit.StreamOutput{{
+								Protocol: test.protocol,
+								Urls:     []string{fmt.Sprintf(test.url, closedAddr(t, test.network))},
+							}},
+						},
+					},
+				},
+			)
+			require.NoError(t, err)
+
+			src := &staticSource{startedAt: time.Now().UnixNano()}
+			c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
+				return src, nil
+			})
+			require.NoError(t, err)
+
+			infoCh := make(chan *livekit.EgressInfo, 1)
+			go func() { infoCh <- c.Run(context.Background()) }()
+
+			select {
+			case <-c.playing.Watch():
+			case info := <-infoCh:
+				t.Fatalf("egress ended with %s: %s", info.Status, info.Error)
+			case <-time.After(10 * time.Second):
+				t.Fatal("pipeline did not reach PLAYING")
+			}
+			require.Eventually(t, func() bool { return c.OutputCount.Load() == 1 }, 10*time.Second, 10*time.Millisecond,
+				"the failed stream is still counted as an output")
+			c.SendEOS(context.Background(), "test end")
+
+			select {
+			case info := <-infoCh:
+				require.Equal(t, livekit.EgressStatus_EGRESS_COMPLETE, info.Status, info.Error)
+				require.Len(t, info.StreamResults, 1)
+				require.Equal(t, livekit.StreamInfo_FAILED, info.StreamResults[0].Status)
+			case <-time.After(10 * time.Second):
+				t.Fatal("Run did not return")
+			}
+			stat, err := os.Stat(outputPath)
+			require.NoError(t, err)
+			require.NotZero(t, stat.Size())
+		})
+	}
+}
+
+// closedAddr returns a local address that nothing listens on.
+func closedAddr(t *testing.T, network string) string {
+	t.Helper()
+
+	if network == "udp" {
+		conn, err := net.ListenPacket(network, "127.0.0.1:0")
+		require.NoError(t, err)
+		defer conn.Close()
+		return conn.LocalAddr().String()
+	}
+	l, err := net.Listen(network, "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().String()
 }
 
 // readTimeToActive sums the time-to-active histogram's sample count and sum over every series in the default registry.

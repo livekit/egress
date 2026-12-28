@@ -482,8 +482,8 @@ func padTrackLabel(msg *gst.Message) string {
 }
 
 // Debug info comes in the following format:
-// file.c(line): method_name (): /GstPipeline:pipeline/GstBin:bin_name/GstElement:element_name:\nError message
-var gstDebug = regexp.MustCompile("(?s)(.*?)GstPipeline:pipeline/GstBin:(.*?)/(.*?):([^:]*)(:\n)?(.*)")
+// file.c(line): method_name (): /GstPipeline:pipeline/BinType:bin_name/GstElement:element_name:\nError message
+var gstDebug = regexp.MustCompile("(?s)(.*?)GstPipeline:pipeline/[^/:\n]+:([^/\n]*)/(.*?):([^:]*)(:\n)?(.*)")
 
 func parseDebugInfo(gErr *gst.GError) (element, name, message string) {
 	match := gstDebug.FindStringSubmatch(gErr.DebugString())
