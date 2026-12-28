@@ -81,7 +81,7 @@ type Controller struct {
 	watchdog             *watchdog.Watchdog
 	limitTimer           *time.Timer
 	storageMonitorCancel context.CancelFunc
-	loss                 lossRecorder
+	lossRecorder         lossRecorder
 	paused               core.Fuse
 	playing              core.Fuse
 	eosSent              core.Fuse

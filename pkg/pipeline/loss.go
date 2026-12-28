@@ -86,7 +86,7 @@ func (c *Controller) recordMediaLoss() {
 	}
 
 	totals := lossTotals(c.p.QueueLosses(), c.stats.mixerDroppedAudioDuration.Load())
-	c.loss.record(totals, func(key lossKey, dropped time.Duration) {
+	c.lossRecorder.record(totals, func(key lossKey, dropped time.Duration) {
 		c.monitor.DroppedMedia(string(c.RequestType), key.mediaKind, key.point, key.outputKind, dropped)
 	})
 }
