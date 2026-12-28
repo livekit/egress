@@ -131,7 +131,8 @@ func BuildVideoBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, setVi
 			return tee.GetRequestPad("src_%u")
 		}
 	} else if len(p.GetEncodedOutputs()) > 0 {
-		queue, err := b.buildVideoQueue("video_queue")
+		// encoded frames cannot be dropped without breaking decoding until the next keyframe
+		queue, err := gstreamer.BuildQueue("video_queue", b.conf.Latency.PipelineLatency, false)
 		if err != nil {
 			return err
 		}
