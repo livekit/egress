@@ -91,8 +91,23 @@ func (c *Controller) recordMediaLoss() {
 	})
 }
 
+// warnUnlabelledSinks logs each sink bin whose dropped media the counter has no output kind for.
+func (c *Controller) warnUnlabelledSinks() {
+	if c.p == nil {
+		return
+	}
+
+	for _, sink := range c.p.SinkLinks() {
+		if builder.OutputKind(sink.Sink) == "" {
+			logger.Warnw("sink bin has no output kind", nil, "sink", sink.Sink)
+		}
+	}
+}
+
 // watchMediaLoss records media loss at an interval until done is closed.
 func (c *Controller) watchMediaLoss(done <-chan struct{}) {
+	c.warnUnlabelledSinks()
+
 	ticker := time.NewTicker(mediaLossInterval)
 	defer ticker.Stop()
 

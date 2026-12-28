@@ -160,9 +160,18 @@ func BuildVideoBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, setVi
 	return pipeline.AddSourceBin(b.bin)
 }
 
+// sink bin names
+const (
+	fileBinName      = "file"
+	segmentBinName   = "segment"
+	streamBinName    = "stream"
+	websocketBinName = "websocket"
+	imageBinPrefix   = "image"
+)
+
 // TakesRawVideo reports whether the named sink bin takes video ahead of the encoder, and no audio.
 func TakesRawVideo(sinkName string) bool {
-	return strings.HasPrefix(sinkName, "image")
+	return strings.HasPrefix(sinkName, imageBinPrefix)
 }
 
 // OutputKind is the kind of output the named sink bin writes, empty for a bin that is not an output.
@@ -170,13 +179,13 @@ func OutputKind(sinkName string) types.EgressType {
 	switch {
 	case TakesRawVideo(sinkName):
 		return types.EgressTypeImages
-	case sinkName == "segment":
+	case sinkName == segmentBinName:
 		return types.EgressTypeSegments
-	case sinkName == "file", sinkName == mcapBinName:
+	case sinkName == fileBinName, sinkName == mcapBinName:
 		return types.EgressTypeFile
-	case sinkName == "stream":
+	case sinkName == streamBinName:
 		return types.EgressTypeStream
-	case sinkName == "websocket":
+	case sinkName == websocketBinName:
 		return types.EgressTypeWebsocket
 	default:
 		return ""
