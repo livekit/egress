@@ -34,6 +34,7 @@ const (
 	labelCustomEndpoint = "custom_endpoint"
 	labelOutputs        = "outputs"
 	labelOutputKind     = "output_kind"
+	labelMediaKind      = "media_kind"
 )
 
 func (m *Monitor) initPrometheus() {

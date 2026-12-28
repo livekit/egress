@@ -52,6 +52,7 @@ var HandlerCounterPairs = []CounterPair{
 	{HandlerMetricPrefix + "destinations_attached_total", HandlerMetricPrefix + "destinations_detached_total"},
 	{HandlerMetricPrefix + "production_stalls_total", HandlerMetricPrefix + "production_stall_ends_total"},
 	{HandlerMetricPrefix + "delivery_stalls_total", HandlerMetricPrefix + "delivery_stall_ends_total"},
+	{HandlerMetricPrefix + "tracks_activated_total", HandlerMetricPrefix + "tracks_deactivated_total"},
 }
 
 type HandlerMonitor struct {
@@ -70,6 +71,8 @@ type HandlerMonitor struct {
 	deliveryStallEnds    *prometheus.CounterVec
 	deliveryStallTime    *prometheus.HistogramVec
 	streamDowntime       *prometheus.CounterVec
+	tracksActivated      *prometheus.CounterVec
+	tracksDeactivated    *prometheus.CounterVec
 }
 
 func NewHandlerMonitor(nodeID, clusterID string) *HandlerMonitor {
@@ -208,6 +211,24 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		ConstLabels: constantLabels,
 	}, destinationLabels)
 
+	trackLabels := []string{labelType, labelMediaKind} // type: request type; media_kind: audio, video
+
+	m.tracksActivated = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "tracks_activated_total",
+		Help:        "Number of times a source track started sending media, when subscribed or when it resumed; minus tracks_deactivated_total is the number active now.",
+		ConstLabels: constantLabels,
+	}, trackLabels)
+
+	m.tracksDeactivated = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "tracks_deactivated_total",
+		Help:        "Number of times a source track stopped sending media, by being muted, going quiet or leaving, or at egress end.",
+		ConstLabels: constantLabels,
+	}, trackLabels)
+
 	m.uploadsCounter = registerCollector(reg, m.uploadsCounter)
 	m.uploadsResponseTime = registerCollector(reg, m.uploadsResponseTime)
 	m.backupCounter = registerCollector(reg, m.backupCounter)
@@ -223,6 +244,8 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 	m.deliveryStallEnds = registerCollector(reg, m.deliveryStallEnds)
 	m.deliveryStallTime = registerCollector(reg, m.deliveryStallTime)
 	m.streamDowntime = registerCollector(reg, m.streamDowntime)
+	m.tracksActivated = registerCollector(reg, m.tracksActivated)
+	m.tracksDeactivated = registerCollector(reg, m.tracksDeactivated)
 
 	return m
 }
@@ -286,6 +309,14 @@ func (m *HandlerMonitor) DeliveryStallEnded(requestType, outputKind string, stal
 func (m *HandlerMonitor) DeliveryDowntime(requestType, outputKind string, downtime time.Duration) {
 	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
 	m.streamDowntime.With(labels).Add(downtime.Seconds())
+}
+
+func (m *HandlerMonitor) TrackActivated(requestType, mediaKind string) {
+	m.tracksActivated.With(prometheus.Labels{labelType: requestType, labelMediaKind: mediaKind}).Inc()
+}
+
+func (m *HandlerMonitor) TrackDeactivated(requestType, mediaKind string) {
+	m.tracksDeactivated.With(prometheus.Labels{labelType: requestType, labelMediaKind: mediaKind}).Inc()
 }
 
 func (m *HandlerMonitor) RegisterSegmentsChannelSizeGauge(nodeID, clusterID, egressID string, channelSizeFunction func() float64) {
