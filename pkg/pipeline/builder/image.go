@@ -34,7 +34,7 @@ const (
 // BuildImageBin builds an image branch. onVideoInput is called for the video inputs linked into it; audio only
 // reaches a fakesink there and is not output.
 func BuildImageBin(c *config.ImageConfig, pipeline *gstreamer.Pipeline, p *config.PipelineConfig, onVideoInput gstreamer.InputFunc) (*gstreamer.Bin, error) {
-	b := pipeline.NewBin(fmt.Sprintf("image_%s", c.Id))
+	b := pipeline.NewBin(fmt.Sprintf("%s_%s", imageBinPrefix, c.Id))
 	b.AddOnInput(func(srcBin string) gstreamer.BufferFunc {
 		if srcBin == audioBinName {
 			return nil
@@ -51,7 +51,11 @@ func BuildImageBin(c *config.ImageConfig, pipeline *gstreamer.Pipeline, p *confi
 		}
 	}
 
-	queue, err := gstreamer.BuildQueue(fmt.Sprintf("image_queue_%s", c.Id), imageQueueLatency, true)
+	queue, err := b.BuildQueue(fmt.Sprintf("image_queue_%s", c.Id), imageQueueLatency, true, gstreamer.QueueTag{
+		Point:  gstreamer.LossPointOutput,
+		Kind:   videoBinName,
+		Output: b.GetName(),
+	})
 	if err != nil {
 		return nil, err
 	}

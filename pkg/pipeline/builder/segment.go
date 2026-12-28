@@ -75,7 +75,7 @@ func configureFMP4Muxer(muxer *gst.Element) error {
 }
 
 func BuildSegmentBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig) (*gstreamer.Bin, error) {
-	b := pipeline.NewBin("segment")
+	b := pipeline.NewBin(segmentBinName)
 	o := p.GetSegmentConfig()
 
 	var h264ParseFixer *ptsFixer

@@ -15,6 +15,7 @@
 package gstreamer
 
 import (
+	"fmt"
 	"runtime"
 	"sync"
 	"testing"
@@ -27,53 +28,21 @@ import (
 
 const testBufferDuration = 20 * time.Millisecond
 
-// A queue of one buffer in front of a blocked sink leaks all but the newest of what it is given.
+// A drop is known once a later item is pushed, and lasts until the item that came in after the dropped one.
 func TestLeakyQueueMonitorCountsLeaks(t *testing.T) {
 	pipeline, queue, src := newLeakyQueuePipeline(t, "max-size-buffers=1 max-size-bytes=0 max-size-time=0")
 	monitor := NewLeakyQueueMonitor("q", queue)
-	sink, err := pipeline.GetElementByName("sink")
-	require.NoError(t, err)
 
 	const bufferCount = 10
-	inputSeen := make(chan struct{}, bufferCount)
-	queue.GetStaticPad("sink").AddProbe(gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
-		inputSeen <- struct{}{}
-		return gst.PadProbeOK
-	})
+	release := stallSink(t, pipeline, queue, src, bufferCount)
 
-	// the sink stalls on the first buffer, after it has left the queue, as a blocked network write does
-	sinkPad := sink.GetStaticPad("sink")
-	blocked := make(chan struct{})
-	var blockedOnce sync.Once
-	blockID := sinkPad.AddProbe(gst.PadProbeTypeBlock|gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
-		blockedOnce.Do(func() { close(blocked) })
-		return gst.PadProbeOK
-	})
-
-	require.Equal(t, gst.FlowOK, src.PushBuffer(newTestBuffer(0)))
-	select {
-	case <-blocked:
-	case <-time.After(time.Second):
-		t.Fatal("first buffer did not reach the sink")
-	}
-	for i := 1; i < bufferCount; i++ {
-		require.Equal(t, gst.FlowOK, src.PushBuffer(newTestBuffer(i)))
-	}
-	for i := 0; i < bufferCount; i++ {
-		select {
-		case <-inputSeen:
-		case <-time.After(time.Second):
-			t.Fatal("buffer did not reach queue")
-		}
-	}
-
-	// nothing leaves the queue while the sink stalls
+	// the queue has leaked, and nothing it pushed shows it yet
 	held := monitor.Snapshot()
 	require.Equal(t, uint64(bufferCount), held.In)
 	require.Equal(t, uint64(1), held.Out)
-	require.Equal(t, uint64(bufferCount-1), held.Dropped())
+	require.Zero(t, held.Dropped)
 
-	sinkPad.RemoveProbe(blockID)
+	release()
 	require.Equal(t, gst.FlowOK, src.EndStream())
 	structure := waitForLeakyQueueStats(t, pipeline.GetPipelineBus()).GetStructure()
 	require.NotNil(t, structure)
@@ -82,10 +51,38 @@ func TestLeakyQueueMonitorCountsLeaks(t *testing.T) {
 	require.Equal(t, uint64(bufferCount), stats.In)
 	require.GreaterOrEqual(t, stats.Out, uint64(2))
 	require.Less(t, stats.Out, stats.In)
+	require.Equal(t, stats.In-stats.Out, stats.Dropped)
+	require.Equal(t, time.Duration(stats.Dropped)*testBufferDuration, stats.DroppedDuration)
 
 	require.Equal(t, stats.In, requireUint64Field(t, structure, "in"))
 	require.Equal(t, stats.Out, requireUint64Field(t, structure, "out"))
-	require.Equal(t, stats.Dropped(), requireUint64Field(t, structure, "dropped"))
+	require.Equal(t, stats.Dropped, requireUint64Field(t, structure, "dropped"))
+}
+
+// A queue that pushes nothing still shows what it leaked, once that is older than it can hold.
+func TestLeakyQueueMonitorCountsLeaksOfStalledQueue(t *testing.T) {
+	const maxTime = 5 * testBufferDuration
+	pipeline, queue, src := newLeakyQueuePipeline(t, fmt.Sprintf("max-size-buffers=0 max-size-bytes=0 max-size-time=%d", maxTime.Nanoseconds()))
+	monitor := NewLeakyQueueMonitor("q", queue)
+
+	const bufferCount = 30
+	release := stallSink(t, pipeline, queue, src, bufferCount)
+
+	// the first buffer is out, and the rest count once they are more than twice the queue's time behind the newest
+	const aged = bufferCount - 1 - 2*int(maxTime/testBufferDuration) - 1
+	stalled := monitor.Snapshot()
+	require.Equal(t, uint64(bufferCount), stalled.In)
+	require.Equal(t, uint64(1), stalled.Out)
+	require.Equal(t, uint64(aged), stalled.Dropped)
+	require.Equal(t, time.Duration(aged)*testBufferDuration, stalled.DroppedDuration)
+
+	release()
+	require.Equal(t, gst.FlowOK, src.EndStream())
+	waitForLeakyQueueStats(t, pipeline.GetPipelineBus())
+
+	stats := monitor.Snapshot()
+	require.Equal(t, stats.In-stats.Out, stats.Dropped)
+	require.Equal(t, time.Duration(stats.Dropped)*testBufferDuration, stats.DroppedDuration)
 }
 
 // A buffer list is one item on both sides of the queue.
@@ -104,7 +101,7 @@ func TestLeakyQueueMonitorCountsBufferLists(t *testing.T) {
 	stats := monitor.Snapshot()
 	require.Equal(t, uint64(listCount), stats.In)
 	require.Equal(t, uint64(listCount), stats.Out)
-	require.Zero(t, stats.Dropped())
+	require.Zero(t, stats.Dropped)
 }
 
 // A monitor that is still held does not keep its queue allocated.
@@ -142,6 +139,48 @@ func newMonitoredQueue(t *testing.T) (*LeakyQueueMonitor, <-chan struct{}) {
 	})
 
 	return monitor, padDestroyed
+}
+
+// stallSink pushes count buffers into a queue whose sink stalls on the first of them, after it has left the queue,
+// as a blocked network write does. It returns once all of them have reached the queue, with the stall's release.
+func stallSink(t *testing.T, pipeline *gst.Pipeline, queue *gst.Element, src *app.Source, count int) (release func()) {
+	t.Helper()
+
+	sink, err := pipeline.GetElementByName("sink")
+	require.NoError(t, err)
+
+	inputSeen := make(chan struct{}, count)
+	queue.GetStaticPad("sink").AddProbe(gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		inputSeen <- struct{}{}
+		return gst.PadProbeOK
+	})
+
+	sinkPad := sink.GetStaticPad("sink")
+	blocked := make(chan struct{})
+	var blockedOnce sync.Once
+	blockID := sinkPad.AddProbe(gst.PadProbeTypeBlock|gst.PadProbeTypeBuffer, func(_ *gst.Pad, _ *gst.PadProbeInfo) gst.PadProbeReturn {
+		blockedOnce.Do(func() { close(blocked) })
+		return gst.PadProbeOK
+	})
+
+	require.Equal(t, gst.FlowOK, src.PushBuffer(newTestBuffer(0)))
+	select {
+	case <-blocked:
+	case <-time.After(time.Second):
+		t.Fatal("first buffer did not reach the sink")
+	}
+	for i := 1; i < count; i++ {
+		require.Equal(t, gst.FlowOK, src.PushBuffer(newTestBuffer(i)))
+	}
+	for i := 0; i < count; i++ {
+		select {
+		case <-inputSeen:
+		case <-time.After(time.Second):
+			t.Fatal("buffer did not reach queue")
+		}
+	}
+
+	return func() { sinkPad.RemoveProbe(blockID) }
 }
 
 func newLeakyQueuePipeline(t *testing.T, queueProps string) (*gst.Pipeline, *gst.Element, *app.Source) {

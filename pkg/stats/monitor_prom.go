@@ -35,6 +35,7 @@ const (
 	labelOutputs        = "outputs"
 	labelOutputKind     = "output_kind"
 	labelMediaKind      = "media_kind"
+	labelPoint          = "point"
 )
 
 func (m *Monitor) initPrometheus() {

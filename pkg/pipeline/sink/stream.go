@@ -229,7 +229,8 @@ func (s *StreamSink) LogStreamStats() {
 			"outputType", s.bin.OutputType,
 			"in", stats.In,
 			"out", stats.Out,
-			"dropped", stats.Dropped(),
+			"dropped", stats.Dropped,
+			"droppedDuration", stats.DroppedDuration,
 		)
 	}
 }
