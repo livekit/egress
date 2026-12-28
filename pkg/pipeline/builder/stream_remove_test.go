@@ -53,7 +53,7 @@ func removeRunningStream(t *testing.T) (sinkFreed, binFreed <-chan struct{}) {
 	t.Helper()
 
 	server := startRTMPTestServer(t)
-	p, sb, ss := newAudioStream(t, server.url())
+	p, sb, ss := newAudioStream(t, server.url(), false)
 	sibling := sb.Bin.NewBin("sibling")
 	fakeSink, err := gst.NewElement("fakesink")
 	require.NoError(t, err)
