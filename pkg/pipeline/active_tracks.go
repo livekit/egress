@@ -21,13 +21,14 @@ import (
 	"github.com/livekit/egress/pkg/types"
 )
 
-// trackRecorder counts source tracks starting and stopping to send media.
+// trackRecorder counts source tracks becoming active and inactive.
 type trackRecorder interface {
 	TrackActivated(requestType, mediaKind string)
 	TrackDeactivated(requestType, mediaKind string)
 }
 
-// activeTracks reports to the recorder each source track that starts or stops sending media.
+// activeTracks reports each source track becoming active or inactive. A track is active from
+// being added until a mute or silence is detected, so one that joins muted is active briefly.
 type activeTracks struct {
 	requestType string
 	recorder    trackRecorder
@@ -59,7 +60,7 @@ func (a *activeTracks) added(ts *config.TrackSource) {
 	a.update(ts.TrackID, func(t *sourceTrack) { t.kind = string(ts.TrackKind) })
 }
 
-// setMuted reports a track going quiet (muted, or sending nothing) or resuming.
+// setMuted reports a mute or silence detected on a track, or its media resuming.
 func (a *activeTracks) setMuted(trackID string, muted bool) {
 	a.update(trackID, func(t *sourceTrack) { t.muted = muted })
 }
@@ -74,7 +75,7 @@ func (a *activeTracks) removed(trackID string) {
 	}
 }
 
-// close counts every active track as stopped; later changes are not counted.
+// close counts every active track as inactive; later changes are not counted.
 func (a *activeTracks) close() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -88,7 +89,7 @@ func (a *activeTracks) close() {
 	}
 }
 
-// update changes a track's state and counts it if the track started or stopped sending media.
+// update changes a track's state and counts it if the track became active or inactive.
 func (a *activeTracks) update(trackID string, change func(*sourceTrack)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

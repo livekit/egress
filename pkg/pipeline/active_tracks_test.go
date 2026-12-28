@@ -30,7 +30,7 @@ type openTracks map[string]int
 func (o openTracks) TrackActivated(_, mediaKind string)   { o[mediaKind]++ }
 func (o openTracks) TrackDeactivated(_, mediaKind string) { o[mediaKind]-- }
 
-// The open count of each kind follows the tracks sending media, and is zero once the egress has closed.
+// The open count of each kind follows the active tracks, and is zero once the egress has closed.
 func TestActiveTracksFollowTracksSendingMedia(t *testing.T) {
 	open := openTracks{}
 	tracks := newActiveTracks(types.RequestTypeParticipant, open)
@@ -47,7 +47,7 @@ func TestActiveTracksFollowTracksSendingMedia(t *testing.T) {
 	tracks.setMuted(audio.TrackID, true)
 	require.Equal(t, openTracks{"audio": 0, "video": 1}, open)
 
-	// a track that joins muted can report the mute ahead of being added
+	// a mute reported ahead of the add keeps the track inactive
 	tracks.setMuted(screen.TrackID, true)
 	tracks.added(screen)
 	require.Equal(t, openTracks{"audio": 0, "video": 1}, open)

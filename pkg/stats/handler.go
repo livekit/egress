@@ -226,7 +226,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Namespace:   promNamespace,
 		Subsystem:   promSubsystem,
 		Name:        "tracks_activated_total",
-		Help:        "Number of times a source track started sending media, when subscribed or when it resumed; minus tracks_deactivated_total is the number active now.",
+		Help:        "Number of times a source track became active: on being added, and on sending media again after a mute or silence. Minus tracks_deactivated_total is the number active now.",
 		ConstLabels: constantLabels,
 	}, trackLabels)
 
@@ -234,7 +234,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Namespace:   promNamespace,
 		Subsystem:   promSubsystem,
 		Name:        "tracks_deactivated_total",
-		Help:        "Number of times a source track stopped sending media, by being muted, going quiet or leaving, or at egress end.",
+		Help:        "Number of times a source track stopped being active: a mute or silence was detected, it was removed, or the egress ended.",
 		ConstLabels: constantLabels,
 	}, trackLabels)
 
