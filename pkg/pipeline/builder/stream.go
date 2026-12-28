@@ -158,7 +158,10 @@ func BuildStreamBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, o *c
 
 func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Stream, error) {
 	stream.Name = utils.NewGuid("")
-	b := sb.Bin.NewBin(stream.Name)
+	b, err := sb.Bin.NewIsolatedBin(stream.Name)
+	if err != nil {
+		return nil, err
+	}
 
 	queue, queueMonitor, err := b.BuildLeakyQueue(fmt.Sprintf("queue_%s", stream.Name), sb.latency, gstreamer.QueueTag{
 		Point:       gstreamer.LossPointOutput,

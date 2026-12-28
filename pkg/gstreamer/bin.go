@@ -81,11 +81,15 @@ type Bin struct {
 }
 
 func (b *Bin) NewBin(name string) *Bin {
+	return b.newBin(gst.NewBin(name))
+}
+
+func (b *Bin) newBin(bin *gst.Bin) *Bin {
 	return &Bin{
 		Callbacks:    b.Callbacks,
 		StateManager: b.StateManager,
 		pipeline:     b.pipeline,
-		bin:          gst.NewBin(name),
+		bin:          bin,
 		monitors:     b.monitors,
 		pads:         make(map[string]*gst.GhostPad),
 		eosSeen:      make(map[string]*atomic.Bool),
