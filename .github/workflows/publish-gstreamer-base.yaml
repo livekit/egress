@@ -17,9 +17,8 @@ on:
         required: true
         type: string
     secrets:
-      DOCKERHUB_USERNAME:
-        required: true
-      DOCKERHUB_TOKEN:
+      # ID of the egress Docker Hub OIDC connection the build logs in through.
+      DOCKERHUB_OIDC_CONNECTION_ID:
         required: true
 permissions:
   contents: read
@@ -33,6 +32,12 @@ env:
 jobs:
   base-gstreamer-build:
     runs-on: ${{ inputs.buildjet-runs-on }}
+    # The workflow-level block above caps this job, so it asks for the OIDC
+    # token itself. The caller must grant id-token: write as well.
+    permissions:
+      contents: read
+      # Lets the job log in to Docker Hub with OIDC.
+      id-token: write
 
     steps:
       - name: Checkout code
@@ -43,9 +48,12 @@ jobs:
 
       - name: Login to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          # Logs in through the egress Docker Hub OIDC connection; no stored token.
+          # The connection ID is kept in a repo secret.
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: livekit
 
       # the base stage downloads upstream sources, so its GSTREAMER_VERSION
       # build-arg must be the real upstream version. The later stages only use

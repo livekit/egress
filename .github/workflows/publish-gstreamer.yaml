@@ -24,9 +24,12 @@ jobs:
       image_tag: ${{ inputs.image_tag || inputs.version }}
       buildjet-runs-on: ubuntu-latest-m
       arch: amd64
+    permissions:
+      contents: read
+      # Lets the called workflow log in to Docker Hub with OIDC.
+      id-token: write
     secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      DOCKERHUB_OIDC_CONNECTION_ID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
 
   gstreamer-build-arm64:
     uses: ./.github/workflows/publish-gstreamer-base.yaml
@@ -35,13 +38,20 @@ jobs:
       image_tag: ${{ inputs.image_tag || inputs.version }}
       buildjet-runs-on: namespace-profile-arm-16
       arch: arm64
+    permissions:
+      contents: read
+      # Lets the called workflow log in to Docker Hub with OIDC.
+      id-token: write
     secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      DOCKERHUB_OIDC_CONNECTION_ID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
 
   tag-gstreamer-build:
     needs: [gstreamer-build-amd64, gstreamer-build-arm64]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets the job log in to Docker Hub with OIDC.
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,9 +61,12 @@ jobs:
 
       - name: Login to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          # Logs in through the egress Docker Hub OIDC connection; no stored token.
+          # The connection ID is kept in a repo secret.
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: livekit
 
       - name: Run tag script
         run: ./build/gstreamer/tag.sh ${{ inputs.image_tag || inputs.version }}
