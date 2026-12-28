@@ -281,6 +281,9 @@ func (c *Controller) BuildPipeline() error {
 			c.reportTrack(ts)
 		}
 	}
+	if c.SourceType == types.SourceTypeWeb {
+		c.activeTracks.addCapture(c.AudioEnabled, c.VideoEnabled)
+	}
 
 	for egressType, outputs := range c.Outputs {
 		for _, o := range outputs {

@@ -16,9 +16,15 @@ package pipeline
 
 import (
 	"github.com/linkdata/deadlock"
+	lksdk "github.com/livekit/server-sdk-go/v2"
 
 	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/types"
+)
+
+const (
+	captureAudioID = "web_audio"
+	captureVideoID = "web_video"
 )
 
 // trackRecorder counts source tracks becoming active and inactive.
@@ -29,6 +35,7 @@ type trackRecorder interface {
 
 // activeTracks reports each source track becoming active or inactive. A track is active from
 // being added until a mute or silence is detected, so one that joins muted is active briefly.
+// A web source's capture streams count as tracks that stay active until the egress ends.
 type activeTracks struct {
 	requestType string
 	recorder    trackRecorder
@@ -58,6 +65,16 @@ func newActiveTracks(requestType types.RequestType, recorder trackRecorder) *act
 
 func (a *activeTracks) added(ts *config.TrackSource) {
 	a.update(ts.TrackID, func(t *sourceTrack) { t.kind = string(ts.TrackKind) })
+}
+
+// addCapture counts the capture streams a web source feeds the pipeline, one per media kind.
+func (a *activeTracks) addCapture(audio, video bool) {
+	if audio {
+		a.added(&config.TrackSource{TrackID: captureAudioID, TrackKind: lksdk.TrackKindAudio})
+	}
+	if video {
+		a.added(&config.TrackSource{TrackID: captureVideoID, TrackKind: lksdk.TrackKindVideo})
+	}
 }
 
 // setMuted reports a mute or silence detected on a track, or its media resuming.

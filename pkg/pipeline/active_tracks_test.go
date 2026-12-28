@@ -68,3 +68,19 @@ func TestActiveTracksFollowTracksSendingMedia(t *testing.T) {
 	tracks.added(camera)
 	require.Equal(t, openTracks{"audio": 0, "video": 0}, open)
 }
+
+// A web source's capture streams count as active tracks until the egress has closed.
+func TestActiveTracksCountWebCaptureStreams(t *testing.T) {
+	open := openTracks{}
+	tracks := newActiveTracks(types.RequestTypeWeb, open)
+
+	tracks.addCapture(true, true)
+	require.Equal(t, openTracks{"audio": 1, "video": 1}, open)
+
+	tracks.close()
+	require.Equal(t, openTracks{"audio": 0, "video": 0}, open)
+
+	audioOnly := openTracks{}
+	newActiveTracks(types.RequestTypeRoomComposite, audioOnly).addCapture(true, false)
+	require.Equal(t, openTracks{"audio": 1}, audioOnly)
+}

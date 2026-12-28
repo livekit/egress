@@ -226,7 +226,7 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Namespace:   promNamespace,
 		Subsystem:   promSubsystem,
 		Name:        "tracks_activated_total",
-		Help:        "Number of times a source track became active: on being added, and on sending media again after a mute or silence. Minus tracks_deactivated_total is the number active now.",
+		Help:        "Number of times a source track became active: on being added, and on sending media again after a mute or silence. A web source counts as one track per media kind it captures. Minus tracks_deactivated_total is the number active now.",
 		ConstLabels: constantLabels,
 	}, trackLabels)
 
