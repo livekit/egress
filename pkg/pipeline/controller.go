@@ -333,6 +333,7 @@ func (c *Controller) run(ctx context.Context) {
 				"requestType", c.RequestType,
 			)
 		}
+		c.logMediaLoss()
 	}()
 
 	// session limit timer

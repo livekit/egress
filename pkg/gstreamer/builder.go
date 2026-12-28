@@ -22,14 +22,30 @@ import (
 	"github.com/livekit/egress/pkg/errors"
 )
 
+// BuildQueue builds a queue whose monitor, if it is leaky, is not kept. Bin.BuildQueue keeps it.
 func BuildQueue(name string, latency time.Duration, leaky bool) (*gst.Element, error) {
 	queue, _, err := buildQueue(name, latency, leaky)
 	return queue, err
 }
 
-// BuildLeakyQueue builds a queue that leaks downstream, with the monitor of its flow.
-func BuildLeakyQueue(name string, latency time.Duration) (*gst.Element, *LeakyQueueMonitor, error) {
-	return buildQueue(name, latency, true)
+// BuildQueue builds a queue and, if it is leaky, keeps its monitor under tag for the life of the pipeline.
+func (b *Bin) BuildQueue(name string, latency time.Duration, leaky bool, tag QueueTag) (*gst.Element, error) {
+	queue, monitor, err := buildQueue(name, latency, leaky)
+	if err != nil {
+		return nil, err
+	}
+	b.monitors.add(tag, monitor)
+	return queue, nil
+}
+
+// BuildLeakyQueue builds a queue that leaks downstream and returns its monitor, kept under tag, with it.
+func (b *Bin) BuildLeakyQueue(name string, latency time.Duration, tag QueueTag) (*gst.Element, *LeakyQueueMonitor, error) {
+	queue, monitor, err := buildQueue(name, latency, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	b.monitors.add(tag, monitor)
+	return queue, monitor, nil
 }
 
 func buildQueue(name string, latency time.Duration, leaky bool) (*gst.Element, *LeakyQueueMonitor, error) {

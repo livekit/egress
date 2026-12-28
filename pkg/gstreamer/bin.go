@@ -61,6 +61,7 @@ type Bin struct {
 	bin      *gst.Bin
 	latency  time.Duration
 	live     bool
+	monitors *QueueMonitors // shared by every bin of the pipeline
 
 	linkFunc   func([]*gst.Element) error
 	shouldLink func(string) bool
@@ -89,9 +90,42 @@ func (b *Bin) newBin(bin *gst.Bin) *Bin {
 		StateManager: b.StateManager,
 		pipeline:     b.pipeline,
 		bin:          bin,
+		monitors:     b.monitors,
 		pads:         make(map[string]*gst.GhostPad),
 		eosSeen:      make(map[string]*atomic.Bool),
 	}
+}
+
+// QueueLosses returns what each leaky queue the pipeline has built has dropped so far.
+func (b *Bin) QueueLosses() []QueueLoss {
+	return b.monitors.Losses()
+}
+
+// SinkLinks names a sink bin and the source bins linked to it.
+type SinkLinks struct {
+	Sink    string
+	Sources []string
+}
+
+// SinkLinks returns each of the bin's sink bins with the source bins linked to it.
+func (b *Bin) SinkLinks() []SinkLinks {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	links := make([]SinkLinks, 0, len(b.sinks))
+	for _, sink := range b.sinks {
+		link := SinkLinks{Sink: sink.bin.GetName()}
+		for _, src := range b.srcs {
+			src.mu.Lock()
+			_, linked := src.pads[link.Sink]
+			src.mu.Unlock()
+			if linked {
+				link.Sources = append(link.Sources, src.bin.GetName())
+			}
+		}
+		links = append(links, link)
+	}
+	return links
 }
 
 func (b *Bin) GetName() string {
@@ -762,7 +796,11 @@ func (b *Bin) queueLinkPeersLocked(src, sink *Bin) error {
 	}
 
 	queueName := fmt.Sprintf("%s_%s_queue", srcName, sinkName)
-	queue, err := BuildQueue(queueName, b.latency, b.live)
+	queue, err := b.BuildQueue(queueName, b.latency, b.live, QueueTag{
+		Point:  LossPointOutput,
+		Kind:   srcName,
+		Output: sinkName,
+	})
 	if err != nil {
 		return err
 	}
