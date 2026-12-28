@@ -94,7 +94,7 @@ type Stream struct {
 }
 
 func BuildStreamBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, o *config.StreamConfig) (*StreamBin, error) {
-	b := pipeline.NewBin("stream")
+	b := pipeline.NewBin(streamBinName)
 
 	var mux *gst.Element
 	var err error

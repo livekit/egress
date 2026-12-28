@@ -24,7 +24,7 @@ import (
 )
 
 func BuildFileBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig) (*gstreamer.Bin, error) {
-	b := pipeline.NewBin("file")
+	b := pipeline.NewBin(fileBinName)
 	o := p.GetFileConfig()
 
 	var mux muxer

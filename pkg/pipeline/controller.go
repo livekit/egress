@@ -81,6 +81,7 @@ type Controller struct {
 	watchdog             *watchdog.Watchdog
 	limitTimer           *time.Timer
 	storageMonitorCancel context.CancelFunc
+	lossRecorder         lossRecorder
 	paused               core.Fuse
 	playing              core.Fuse
 	eosSent              core.Fuse
@@ -333,6 +334,7 @@ func (c *Controller) run(ctx context.Context) {
 				"requestType", c.RequestType,
 			)
 		}
+		c.recordMediaLoss()
 		c.logMediaLoss()
 	}()
 
@@ -385,6 +387,9 @@ func (c *Controller) run(ctx context.Context) {
 	}
 
 	c.startOutputSizeMonitor()
+	lossWatchDone := make(chan struct{})
+	defer close(lossWatchDone)
+	go c.watchMediaLoss(lossWatchDone)
 	c.watchdog.Watch(c.playing.Watch(), c.eosSent.Watch(), c.stopped.Watch())
 
 	// Replay duration timer
