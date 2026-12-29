@@ -50,13 +50,9 @@ func (h *firstOutputHarness) requireFirstOutput(timeouts int, observed ...time.D
 	require.Equal(h.t, timeouts, gotTimeouts)
 }
 
-func seconds(d time.Duration) int {
-	return int(d / time.Second)
-}
-
 func TestFirstOutput(t *testing.T) {
 	const kind = types.EgressTypeStream
-	timeout := seconds(firstOutputTimeout)
+	timeout := int(firstOutputTimeout.Seconds())
 
 	t.Run("a destination that delivers is observed once, measured from the request", func(t *testing.T) {
 		h := newFirstOutputHarness(t)
@@ -137,7 +133,7 @@ func TestFirstOutput(t *testing.T) {
 			h := newFirstOutputHarness(t)
 			h.track(kind, string(kind), FirstOutput{Allowance: allowance})
 			h.start()
-			h.advance(seconds(firstOutputTimeout+allowance) - 1)
+			h.advance(int((firstOutputTimeout + allowance).Seconds()) - 1)
 			h.check()
 			h.requireFirstOutput(0)
 
