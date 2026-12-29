@@ -60,6 +60,8 @@ type HandlerMonitor struct {
 	uploadsResponseTime  *prometheus.HistogramVec
 	backupCounter        *prometheus.CounterVec
 	timeToActive         *prometheus.HistogramVec
+	timeToFirstOutput    *prometheus.HistogramVec
+	firstOutputTimeouts  *prometheus.CounterVec
 	finalizationDuration *prometheus.HistogramVec
 	streamReconnects     *prometheus.CounterVec
 	destinationsAttached *prometheus.CounterVec
@@ -238,6 +240,23 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		ConstLabels: constantLabels,
 	}, trackLabels)
 
+	m.timeToFirstOutput = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "time_to_first_output_seconds",
+		Help:        "Seconds from the request to a destination's first output: media accepted by a stream or websocket, or a segment or image on primary storage. File outputs and destinations that never deliver are not observed.",
+		Buckets:     []float64{0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60},
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.firstOutputTimeouts = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "first_output_timeout_total",
+		Help:        "Number of destinations still without a first output well after the egress became active; each destination is counted once.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
 	m.uploadsCounter = registerCollector(reg, m.uploadsCounter)
 	m.uploadsResponseTime = registerCollector(reg, m.uploadsResponseTime)
 	m.backupCounter = registerCollector(reg, m.backupCounter)
@@ -256,6 +275,8 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 	m.droppedMedia = registerCollector(reg, m.droppedMedia)
 	m.tracksActivated = registerCollector(reg, m.tracksActivated)
 	m.tracksDeactivated = registerCollector(reg, m.tracksDeactivated)
+	m.timeToFirstOutput = registerCollector(reg, m.timeToFirstOutput)
+	m.firstOutputTimeouts = registerCollector(reg, m.firstOutputTimeouts)
 
 	return m
 }
@@ -336,6 +357,14 @@ func (m *HandlerMonitor) TrackActivated(requestType, mediaKind string) {
 
 func (m *HandlerMonitor) TrackDeactivated(requestType, mediaKind string) {
 	m.tracksDeactivated.With(prometheus.Labels{labelType: requestType, labelMediaKind: mediaKind}).Inc()
+}
+
+func (m *HandlerMonitor) ObserveTimeToFirstOutput(requestType, outputKind string, elapsed time.Duration) {
+	m.timeToFirstOutput.With(prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}).Observe(elapsed.Seconds())
+}
+
+func (m *HandlerMonitor) IncFirstOutputTimeouts(requestType, outputKind string) {
+	m.firstOutputTimeouts.With(prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}).Inc()
 }
 
 func (m *HandlerMonitor) RegisterSegmentsChannelSizeGauge(nodeID, clusterID, egressID string, channelSizeFunction func() float64) {

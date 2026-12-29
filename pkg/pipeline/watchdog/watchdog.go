@@ -30,6 +30,13 @@
 //
 // Destinations count as active, and stalls are measured, between the pipeline
 // reaching PLAYING and EOS.
+//
+// A destination that delivers while the egress runs (a stream, a websocket,
+// segments, images) has its first output tracked: its sink calls
+// TrackFirstOutput, and MarkFirstOutput once the destination has taken media.
+// The time from the request to that mark is observed once. A destination still
+// unmarked firstOutputTimeout, plus its allowance, after it became active is
+// counted once. A file is delivered when the egress ends, and is not tracked.
 package watchdog
 
 import (
@@ -48,11 +55,14 @@ const (
 	// stallThreshold is how long an input may deliver nothing before its destination is stalled
 	stallThreshold = 10 * time.Second
 	checkInterval  = 2 * time.Second
+	// firstOutputTimeout is how long an active destination may wait for its first output
+	firstOutputTimeout = 30 * time.Second
 )
 
 // Recorder receives the counts the watchdog emits. Every attach is matched by
 // a detach and every stall start by a stall end. The downtime reported for a
-// delivery stall adds up to its duration.
+// delivery stall adds up to its duration. A destination has at most one time
+// to first output and one first output timeout.
 type Recorder interface {
 	DestinationAttached(requestType, outputKind string)
 	DestinationDetached(requestType, outputKind string)
@@ -61,6 +71,8 @@ type Recorder interface {
 	DeliveryStallStarted(requestType, outputKind string)
 	DeliveryStallEnded(requestType, outputKind string, stalledFor time.Duration)
 	DeliveryDowntime(requestType, outputKind string, downtime time.Duration)
+	ObserveTimeToFirstOutput(requestType, outputKind string, elapsed time.Duration)
+	IncFirstOutputTimeouts(requestType, outputKind string)
 }
 
 // DeliveryCheck reports since when a destination has been failing to deliver
@@ -71,6 +83,16 @@ type Options struct {
 	// Position reports the pipeline's playhead position, which is logged with
 	// the stalls the periodic check finds.
 	Position func() (time.Duration, bool)
+	// RequestedAt is when the egress was requested, which time to first output is measured from.
+	RequestedAt time.Time
+}
+
+// FirstOutput sets how a destination's first output is tracked.
+type FirstOutput struct {
+	// RequestedAt is when the destination was requested, for one added after the egress request
+	RequestedAt time.Time
+	// Allowance is added to the first output timeout, for output that takes a known time to produce
+	Allowance time.Duration
 }
 
 type state int
@@ -115,6 +137,15 @@ type Destination struct {
 	deliveryReason string
 	deliveryFrom   time.Time // a delivery stall starts no earlier than this
 	accruedTo      time.Time // downtime of the open delivery stall is counted up to here
+
+	// awaiting is set from TrackFirstOutput until the first mark or Detach
+	awaiting atomic.Bool
+
+	// the first output, guarded by Watchdog.mu
+	requestedAt  time.Time
+	firstTimeout time.Duration
+	firstFrom    time.Time // the first output timeout starts no earlier than this
+	firstLate    bool
 }
 
 // WatchDelivery registers the check the watchdog runs on every tick while the
@@ -123,6 +154,48 @@ func (d *Destination) WatchDelivery(check DeliveryCheck) {
 	d.w.mu.Lock()
 	d.delivery = check
 	d.w.mu.Unlock()
+}
+
+// TrackFirstOutput starts tracking the destination's first output: the time to its first mark, and its timeout.
+func (d *Destination) TrackFirstOutput(o FirstOutput) {
+	w := d.w
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	d.requestedAt = o.RequestedAt
+	if d.requestedAt.IsZero() {
+		d.requestedAt = w.opts.RequestedAt
+	}
+	d.firstTimeout = firstOutputTimeout + o.Allowance
+	d.awaiting.Store(true)
+}
+
+// MarkFirstOutput reports that the destination has delivered output. The first mark of a tracked destination is
+// observed, also after EOS, unless the destination was detached or the watchdog closed.
+func (d *Destination) MarkFirstOutput() {
+	if d == nil || !d.awaiting.Load() {
+		return
+	}
+
+	w := d.w
+	w.mu.Lock()
+	if !d.awaiting.Load() || w.closed.IsBroken() {
+		w.mu.Unlock()
+		return
+	}
+	d.awaiting.Store(false)
+	elapsed := max(w.now().Sub(d.requestedAt), 0)
+	late := d.firstLate
+	w.recorder.ObserveTimeToFirstOutput(w.requestType, string(d.kind), elapsed)
+	w.mu.Unlock()
+
+	logger.Debugw("first output",
+		"outputKind", d.kind,
+		"destination", d.name,
+		"timeToFirstOutput", elapsed,
+		"afterTimeout", late,
+		"requestType", w.requestType,
+	)
 }
 
 // Input registers an upstream bin that feeds the destination and returns the
@@ -263,9 +336,10 @@ func (w *Watchdog) Inputs() map[string][]string {
 	return inputs
 }
 
-// Detach unregisters a destination, ending its stalls if any are open.
+// Detach unregisters a destination, ending its stalls if any are open. Its first output is no longer tracked.
 func (w *Watchdog) Detach(d *Destination) {
 	w.mu.Lock()
+	d.awaiting.Store(false)
 	events := w.detachLocked(d, w.now())
 	w.mu.Unlock()
 
@@ -394,6 +468,7 @@ func (w *Watchdog) check() []event {
 	}
 	now := w.now()
 	var events []event
+	var late []*Destination
 	for d := range w.destinations {
 		wasStalled := d.stalled()
 		if e, ok := w.checkProductionLocked(d, now); ok {
@@ -402,9 +477,21 @@ func (w *Watchdog) check() []event {
 		if e, ok := w.checkDeliveryLocked(d, now, wasStalled || d.stalled()); ok {
 			events = append(events, e)
 		}
+		if w.checkFirstOutputLocked(d, now) {
+			late = append(late, d)
+		}
 	}
 	w.recordLocked(events)
 	w.mu.Unlock()
+
+	for _, d := range late {
+		logger.Warnw("no first output", nil,
+			"outputKind", d.kind,
+			"destination", d.name,
+			"timeout", d.firstTimeout,
+			"requestType", w.requestType,
+		)
+	}
 
 	if len(events) > 0 && w.opts.Position != nil {
 		if position, ok := w.opts.Position(); ok {
@@ -441,6 +528,28 @@ func (w *Watchdog) checkProductionLocked(d *Destination, now time.Time) (event, 
 		e.input = quietInput
 	}
 	return e, true
+}
+
+// checkFirstOutputLocked counts a destination whose first output is a timeout late, once. The timeout is held back
+// while none of the destination's inputs has to be fed.
+func (w *Watchdog) checkFirstOutputLocked(d *Destination, now time.Time) bool {
+	if d.firstLate || !d.awaiting.Load() {
+		return false
+	}
+	if _, _, exempt := w.progressLocked(d); exempt && len(d.inputs) > 0 {
+		d.firstFrom = now
+		return false
+	}
+	from := d.clockStart
+	if d.firstFrom.After(from) {
+		from = d.firstFrom
+	}
+	if now.Sub(from) < d.firstTimeout {
+		return false
+	}
+	d.firstLate = true
+	w.recorder.IncFirstOutputTimeouts(w.requestType, string(d.kind))
+	return true
 }
 
 // checkDeliveryLocked returns the delivery stall that started or ended. A production stall takes precedence.
