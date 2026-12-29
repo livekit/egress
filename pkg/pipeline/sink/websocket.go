@@ -56,6 +56,7 @@ type WebsocketSink struct {
 	conn          *websocket.Conn
 	sinkCallbacks *app.SinkCallbacks
 	closed        atomic.Bool
+	watch         *watchdog.Destination
 }
 
 // websocketDialer refuses internal addresses when blockPrivateAddresses is set,
@@ -141,7 +142,8 @@ func newWebsocketSink(
 	if err != nil {
 		return nil, err
 	}
-	watchInput(wd, websocketSink.bin, types.EgressTypeWebsocket, string(types.EgressTypeWebsocket))
+	websocketSink.watch = watchInput(wd, websocketSink.bin, types.EgressTypeWebsocket, string(types.EgressTypeWebsocket))
+	websocketSink.watch.TrackFirstOutput(watchdog.FirstOutput{})
 	if err = p.AddSinkBin(websocketSink.bin); err != nil {
 		return nil, err
 	}
@@ -227,7 +229,11 @@ func (s *WebsocketSink) Write(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 
-	return len(p), s.writeMessageLocked(websocket.BinaryMessage, p)
+	if err := s.writeMessageLocked(websocket.BinaryMessage, p); err != nil {
+		return len(p), err
+	}
+	s.watch.MarkFirstOutput()
+	return len(p), nil
 }
 
 // writeMessageLocked writes with writeTimeout as the deadline. s.mu must be held.

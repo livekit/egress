@@ -55,6 +55,9 @@ const (
 
 	// minUploadBudget is the least time without a primary upload before the destination is delivery-stalled
 	minUploadBudget = 10 * time.Second
+
+	// firstUploadAllowance is how many segment durations the first upload is given on top of the first output timeout
+	firstUploadAllowance = 2
 )
 
 type SegmentSink struct {
@@ -91,6 +94,8 @@ type SegmentSink struct {
 	lastSegmentClosed      atomic.Time
 	lastPrimaryUpload      atomic.Time
 	lastLivePlaylistUpload atomic.Time
+
+	watch *watchdog.Destination
 }
 
 type SegmentUpdate struct {
@@ -151,9 +156,13 @@ func newSegmentSink(
 		openSegmentsStartTime: make(map[string]uint64),
 		closedSegments:        make(chan SegmentUpdate, maxPendingUploads),
 		playlistUpdates:       make(chan SegmentUpdate, maxPendingUploads),
+		watch:                 watch,
 	}
 
 	watch.WatchDelivery(segmentSink.deliveryStalled)
+	watch.TrackFirstOutput(watchdog.FirstOutput{
+		Allowance: firstUploadAllowance * time.Duration(o.SegmentDuration) * time.Second,
+	})
 
 	if conf.Manifest != nil {
 		segmentSink.manifestPlaylist = conf.Manifest.AddPlaylist()
@@ -224,6 +233,7 @@ func (s *SegmentSink) handleClosedSegment(update SegmentUpdate) {
 		}
 		if !backup {
 			s.lastPrimaryUpload.Store(time.Now())
+			s.watch.MarkFirstOutput()
 		}
 
 		// lock segment info updates
