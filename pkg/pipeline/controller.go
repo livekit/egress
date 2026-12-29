@@ -428,6 +428,8 @@ func (c *Controller) run(ctx context.Context) {
 	// Another egress instance is presumed to still be writing to the same
 	// output — don't race uploads with it.
 	if c.IsDuplicateIdentity() {
+		// an upload that is skipped reports success, and is no first output
+		c.watchdog.Close()
 		for _, si := range c.sinks {
 			for _, s := range si {
 				s.DisableUploads()

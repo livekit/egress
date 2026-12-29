@@ -48,6 +48,7 @@ type ImageSink struct {
 
 	createdImages chan *imageUpdate
 	done          core.Fuse
+	watch         *watchdog.Destination
 }
 
 type imageUpdate struct {
@@ -77,6 +78,9 @@ func newImageSink(
 	}
 
 	watch := wd.Attach(types.EgressTypeImages, string(o.OutputType))
+	watch.TrackFirstOutput(watchdog.FirstOutput{
+		Allowance: time.Duration(o.CaptureInterval) * time.Second,
+	})
 	imageBin, err := builder.BuildImageBin(o, p, conf, watch.Input)
 	if err != nil {
 		return nil, err
@@ -96,6 +100,7 @@ func newImageSink(
 		conf:          conf,
 		callbacks:     callbacks,
 		createdImages: make(chan *imageUpdate, imageQueueCapacity(conf.MaxUploadQueue, o.CaptureInterval)),
+		watch:         watch,
 	}, nil
 }
 
@@ -148,9 +153,12 @@ func (s *ImageSink) handleNewImage(update *imageUpdate) error {
 
 	imageStoragePath := path.Join(s.StorageDir, filename)
 
-	location, _, err := s.Upload(imageLocalPath, imageStoragePath, s.OutputType, true)
+	location, _, backup, err := s.UploadWithDestination(imageLocalPath, imageStoragePath, s.OutputType, true)
 	if err != nil {
 		return err
+	}
+	if !backup {
+		s.watch.MarkFirstOutput()
 	}
 
 	if s.conf.Manifest != nil {
