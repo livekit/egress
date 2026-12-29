@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/livekit/egress/pkg/encryption"
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/egress"
@@ -35,6 +36,10 @@ type FileConfig struct {
 
 	DisableManifest bool
 	StorageConfig   *StorageConfig
+
+	// Encryptor is set when this output is written encrypted (see
+	// StorageConfig.EncryptsAudio). The file sink closes it before uploading.
+	Encryptor *encryption.FileEncryptor
 }
 
 func (p *PipelineConfig) GetFileConfig() *FileConfig {

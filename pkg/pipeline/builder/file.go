@@ -18,6 +18,7 @@ import (
 	"github.com/go-gst/go-gst/gst"
 
 	"github.com/livekit/egress/pkg/config"
+	"github.com/livekit/egress/pkg/encryption"
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/types"
@@ -48,12 +49,30 @@ func BuildFileBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig) (*gstr
 		return nil, errors.ErrGstPipelineError(err)
 	}
 
-	sink, err := gst.NewElement("filesink")
-	if err != nil {
-		return nil, errors.ErrGstPipelineError(err)
-	}
-	if err = sink.SetProperty("location", o.LocalFilepath); err != nil {
-		return nil, errors.ErrGstPipelineError(err)
+	var sink *gst.Element
+	if o.StorageConfig.EncryptsAudio(o.OutputType) {
+		// Encrypted output: write into a pipe that encrypts to LocalFilepath,
+		// so plaintext never touches the temp directory.
+		key, err := encryption.LoadKey(o.StorageConfig.AudioEncryption.KeyEnv)
+		if err != nil {
+			return nil, err
+		}
+		if o.Encryptor, err = encryption.NewFileEncryptor(o.LocalFilepath, key); err != nil {
+			return nil, errors.ErrGstPipelineError(err)
+		}
+		if sink, err = gst.NewElement("fdsink"); err != nil {
+			return nil, errors.ErrGstPipelineError(err)
+		}
+		if err = sink.SetProperty("fd", o.Encryptor.Fd()); err != nil {
+			return nil, errors.ErrGstPipelineError(err)
+		}
+	} else {
+		if sink, err = gst.NewElement("filesink"); err != nil {
+			return nil, errors.ErrGstPipelineError(err)
+		}
+		if err = sink.SetProperty("location", o.LocalFilepath); err != nil {
+			return nil, errors.ErrGstPipelineError(err)
+		}
 	}
 	if err = sink.SetProperty("sync", false); err != nil {
 		return nil, errors.ErrGstPipelineError(err)

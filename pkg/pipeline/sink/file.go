@@ -86,7 +86,18 @@ func (s *FileSink) UploadManifest(filepath string) (string, bool, error) {
 
 func (s *FileSink) Close() error {
 	start := time.Now()
-	location, size, err := s.Upload(s.LocalFilepath, s.StorageFilepath, s.OutputType, false)
+
+	// An encrypted recording is only complete once the encryptor has flushed
+	// it. The encrypted temp file is the only copy, so it is deleted after a
+	// successful upload.
+	encrypted := s.Encryptor != nil
+	if encrypted {
+		if err := s.Encryptor.Close(); err != nil {
+			return err
+		}
+	}
+
+	location, size, err := s.Upload(s.LocalFilepath, s.StorageFilepath, s.OutputType, encrypted)
 	if err != nil {
 		logger.Debugw("file upload failed", err)
 		return err

@@ -118,6 +118,11 @@ func NewServiceConfig(confString string) (*ServiceConfig, error) {
 	conf.NodeID = utils.NewGuid("NE_")
 	conf.InitDefaults()
 
+	// Fail fast on a bad audio_encryption config instead of at the first upload.
+	if err := conf.StorageConfig.ValidateEncryption(); err != nil {
+		return nil, err
+	}
+
 	rpc.InitPSRPCStats(prometheus.Labels{"node_id": conf.NodeID, "node_type": "EGRESS"})
 
 	if err := conf.InitLogger("egress", "nodeID", conf.NodeID, "clusterID", conf.ClusterID); err != nil {

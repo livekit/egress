@@ -22,12 +22,47 @@ import (
 	"github.com/livekit/protocol/logger"
 	"github.com/livekit/storage"
 
+	"github.com/livekit/egress/pkg/encryption"
 	"github.com/livekit/egress/pkg/errors"
+	"github.com/livekit/egress/pkg/types"
 )
+
+// EncryptionConfig configures client-side encryption of audio-only recordings
+// (OGG file output).
+//
+// Why this exists: egress writes recordings to its temp directory and then
+// uploads them, so a recording is normally readable in plaintext on the egress
+// host's disk and in the bucket. With Enabled set, the audio is encrypted as
+// GStreamer produces it, so plaintext never touches the temp directory and
+// only ciphertext is uploaded. The encrypted temp file is deleted after a
+// successful upload.
+//
+// Enabled is false by default: with it unset, or the block absent, egress
+// behaves exactly as before. Outputs that contain video, images and segments
+// are never encrypted, and are written and uploaded as before.
+//
+// The key is not stored by egress. It is read from the environment variable
+// named by KeyEnv as a base64-encoded 32-byte key.
+//
+//	storage:
+//	  audio_encryption:
+//	    enabled: true
+//	    key_env: EGRESS_AUDIO_ENCRYPTION_KEY  # openssl rand -base64 32
+type EncryptionConfig struct {
+	// Enabled turns audio encryption on. Default false.
+	Enabled bool `yaml:"enabled"`
+
+	// KeyEnv names the environment variable holding the key. Required when Enabled.
+	KeyEnv string `yaml:"key_env"`
+}
 
 type StorageConfig struct {
 	Prefix               string `yaml:"prefix"` // prefix applied to all filenames
 	GeneratePresignedUrl bool   `yaml:"generate_presigned_url"`
+
+	// AudioEncryption is off by default; existing deployments are unaffected
+	// when this block is absent.
+	AudioEncryption *EncryptionConfig `yaml:"audio_encryption,omitempty"`
 
 	S3     *storage.S3Config     `yaml:"s3"`     // upload to s3
 	Azure  *storage.AzureConfig  `yaml:"azure"`  // upload to azure
@@ -39,11 +74,37 @@ type StorageConfig struct {
 	FromRequest bool `yaml:"-"`
 }
 
+// ValidateEncryption checks the audio_encryption block at startup: when it is
+// enabled, key_env must name an environment variable holding a valid key.
+// It is a no-op when the block is absent or disabled.
+func (c *StorageConfig) ValidateEncryption() error {
+	if c == nil || c.AudioEncryption == nil || !c.AudioEncryption.Enabled {
+		return nil
+	}
+	if c.AudioEncryption.KeyEnv == "" {
+		return errors.ErrInvalidInput(
+			"storage.audio_encryption.key_env (required when audio_encryption is enabled)")
+	}
+	_, err := encryption.LoadKey(c.AudioEncryption.KeyEnv)
+	return err
+}
+
+// EncryptsAudio reports whether an output of the given type is written
+// encrypted. Only OGG (audio-only) is supported: its muxer writes forward-only,
+// so the stream can be encrypted without seeking. MP3 (xingmux) and MP4/WebM
+// seek back to patch their headers, so they are left unchanged.
+func (c *StorageConfig) EncryptsAudio(t types.OutputType) bool {
+	return c != nil && c.AudioEncryption != nil && c.AudioEncryption.Enabled && t == types.OutputTypeOGG
+}
+
 func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageConfig, error) {
 	sc := &StorageConfig{FromRequest: true}
 	if p.StorageConfig != nil {
 		sc.Prefix = p.StorageConfig.Prefix
 		sc.GeneratePresignedUrl = p.StorageConfig.GeneratePresignedUrl
+		// Keep the server-wide setting for requests that bring their own bucket,
+		// so they are not silently exempt.
+		sc.AudioEncryption = p.StorageConfig.AudioEncryption
 	}
 
 	if s3 := req.GetS3(); s3 != nil {
