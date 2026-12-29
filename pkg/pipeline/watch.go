@@ -43,6 +43,7 @@ const (
 	msgInputDisappeared            = "Can't copy metadata because input buffer disappeared"
 	msgSkippingSegment             = "error reading data -1 (reason: Success), skipping segment"
 	fnGstAudioResampleCheckDiscont = "gst_audio_resample_check_discont"
+	fnGetStatsForSrtsock           = "get_stats_for_srtsock"
 
 	// noisy colorimetry warnings from decoders that omit VUI color info
 	msgColorMatrix        = "Need to specify a color matrix when using YUV format (I420)"
@@ -78,6 +79,7 @@ var (
 		msgInputDisappeared:            true,
 		msgSkippingSegment:             true,
 		fnGstAudioResampleCheckDiscont: true,
+		fnGetStatsForSrtsock:           true,
 		msgColorMatrix:                 true,
 		msgInvalidColorimetry:          true,
 		msgStreamStart:                 true,

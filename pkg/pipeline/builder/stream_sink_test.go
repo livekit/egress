@@ -117,6 +117,54 @@ func TestStreamFailureDuringStartup(t *testing.T) {
 	}
 }
 
+// A stream's first output is the first media its sink accepts, which the peer accepting the publish comes before.
+func TestRTMPFirstOutputFollowsPublish(t *testing.T) {
+	initGStreamer(t)
+
+	server := startRTMPTestServer(t)
+	p, sb, ss := newAudioStream(t, server.url(), true)
+
+	var first core.Fuse
+	var published atomic.Bool
+	ss.OnFirstOutput(func() {
+		published.Store(server.publisher(0) != nil)
+		first.Break()
+	})
+	runStream(t, p, sb, func(*gst.Message) {})
+
+	select {
+	case <-first.Watch():
+	case <-time.After(10 * time.Second):
+		t.Fatal("no first output")
+	}
+	require.True(t, published.Load(), "the first output came before the publish was accepted")
+	server.requireAudio(t, 0)
+}
+
+// A stream whose publish the peer refuses has no first output, although media reached its sink and it connected.
+func TestRTMPRefusedPublishIsNotFirstOutput(t *testing.T) {
+	initGStreamer(t)
+
+	server := startRTMPTestServer(t)
+	server.refuse.Store(true)
+	p, sb, ss := newAudioStream(t, server.url(), true)
+
+	var failed core.Fuse
+	runStream(t, p, sb, func(msg *gst.Message) {
+		if msg.Type() == gst.MessageError {
+			failed.Break()
+		}
+	})
+
+	select {
+	case <-failed.Watch():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refused publish did not fail the stream")
+	}
+	require.EqualValues(t, 1, server.refused.Load())
+	require.False(t, ss.firstMedia.IsBroken())
+}
+
 // Resetting one stream while the muxer is pushing leaves the other outputs running, and EOS still ends the pipeline.
 // The source is not synced to the clock, so a push lands in practically every reset.
 func TestResetKeepsOtherOutputsRunning(t *testing.T) {
@@ -259,9 +307,11 @@ func closedRTMPUrl(t *testing.T) string {
 	return fmt.Sprintf("rtmp://%s/live/key", l.Addr())
 }
 
-// rtmpTestServer accepts every publish, and counts the audio messages each publisher sends.
+// rtmpTestServer accepts every publish unless told to refuse them, and counts the audio messages each publisher sends.
 type rtmpTestServer struct {
 	listener net.Listener
+	refuse   atomic.Bool
+	refused  atomic.Int32
 
 	mu         deadlock.Mutex
 	publishers []*rtmpTestPublisher
@@ -315,6 +365,11 @@ func (s *rtmpTestServer) requireAudio(t *testing.T, i int) {
 }
 
 func (p *rtmpTestPublisher) OnPublish(_ *rtmp.StreamContext, _ uint32, _ *rtmpmsg.NetStreamPublish) error {
+	if p.server.refuse.Load() {
+		p.server.refused.Inc()
+		return errors.New("publish refused")
+	}
+
 	p.server.mu.Lock()
 	defer p.server.mu.Unlock()
 
