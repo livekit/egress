@@ -73,7 +73,7 @@ func buildFile(t *testing.T, ot types.OutputType, sc *config.StorageConfig) (*co
 		Outputs: map[types.EgressType][]config.OutputConfig{types.EgressTypeFile: {fc}},
 	}
 
-	pipeline, err := gstreamer.NewPipeline("file-test", 0, &gstreamer.Callbacks{})
+	pipeline, err := gstreamer.NewPipeline("file-test", 0, false, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 
 	_, err = BuildFileBin(pipeline, p)

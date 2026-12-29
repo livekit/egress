@@ -57,8 +57,13 @@ func BuildFileBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig) (*gstr
 		if err != nil {
 			return nil, err
 		}
-		if o.Encryptor, err = encryption.NewFileEncryptor(o.LocalFilepath, key); err != nil {
-			return nil, errors.ErrGstPipelineError(err)
+		// If the disk fails mid-recording, fail the egress now instead of
+		// discarding audio until it ends.
+		o.Encryptor, err = encryption.NewFileEncryptor(o.LocalFilepath, key, func(err error) {
+			pipeline.OnError(errors.ErrEncryptionFailed(err))
+		})
+		if err != nil {
+			return nil, errors.ErrEncryptionFailed(err)
 		}
 		if sink, err = gst.NewElement("fdsink"); err != nil {
 			return nil, errors.ErrGstPipelineError(err)

@@ -262,6 +262,14 @@ func ErrUploadFailed(location string, err error) error {
 	return psrpc.NewErrorf(psrpc.InvalidArgument, "%s upload failed: %w", location, err)
 }
 
+// ErrEncryptionFailed is for failures setting up or writing an encrypted
+// recording (for example a full or unwritable temp disk). It is deliberately
+// not Internal: an Internal (500) error makes the server stop accepting new
+// egress requests, and this failure only affects the one recording.
+func ErrEncryptionFailed(err error) error {
+	return psrpc.NewErrorf(psrpc.Unavailable, "recording encryption failed: %v", err)
+}
+
 func ErrUploadQueueFull(sink string, pending int) error {
 	return psrpc.NewErrorf(psrpc.Internal, "%s upload queue full (%d pending): storage cannot keep up", sink, pending)
 }

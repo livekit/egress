@@ -116,7 +116,7 @@ func TestFileSinkCloseWithoutEncryptionIsUnchanged(t *testing.T) {
 // deletes the encrypted temp file once the upload succeeded.
 func TestFileSinkCloseUploadsCiphertextAndDeletesTempFile(t *testing.T) {
 	e := newFileSinkEnv(t)
-	enc, err := encryption.NewFileEncryptor(e.local, e.key)
+	enc, err := encryption.NewFileEncryptor(e.local, e.key, nil)
 	require.NoError(t, err)
 	s := e.sink(t, "out/rec.ogg", enc)
 
@@ -144,7 +144,7 @@ func TestFileSinkCloseKeepsCiphertextWhenUploadFails(t *testing.T) {
 	// "blocker" is a regular file, so local storage cannot create "blocker/".
 	require.NoError(t, os.WriteFile(filepath.Join(e.root, "blocker"), []byte("x"), 0o644))
 
-	enc, err := encryption.NewFileEncryptor(e.local, e.key)
+	enc, err := encryption.NewFileEncryptor(e.local, e.key, nil)
 	require.NoError(t, err)
 	s := e.sink(t, "blocker/rec.ogg", enc)
 

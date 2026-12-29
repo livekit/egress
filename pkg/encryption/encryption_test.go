@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -70,7 +71,7 @@ func TestLoadKey(t *testing.T) {
 // raw writes to the pipe's file descriptor.
 func writeEncrypted(t *testing.T, path string, key []byte, chunks ...[]byte) *FileEncryptor {
 	t.Helper()
-	e, err := NewFileEncryptor(path, key)
+	e, err := NewFileEncryptor(path, key, nil)
 	require.NoError(t, err)
 	for _, c := range chunks {
 		for len(c) > 0 {
@@ -158,11 +159,58 @@ func TestDecryptRejectsBadFiles(t *testing.T) {
 }
 
 func TestNewFileEncryptorBadPath(t *testing.T) {
-	_, err := NewFileEncryptor(filepath.Join(t.TempDir(), "missing-dir", "rec.ogg"), testKey(t))
+	_, err := NewFileEncryptor(filepath.Join(t.TempDir(), "missing-dir", "rec.ogg"), testKey(t), nil)
 	require.Error(t, err)
 }
 
 func TestNewFileEncryptorBadKey(t *testing.T) {
-	_, err := NewFileEncryptor(filepath.Join(t.TempDir(), "rec.ogg"), []byte("short"))
+	_, err := NewFileEncryptor(filepath.Join(t.TempDir(), "rec.ogg"), []byte("short"), nil)
 	require.Error(t, err)
+}
+
+// failingFile accepts the header write, then fails like a full disk.
+type failingFile struct {
+	writes int
+	closed bool
+}
+
+func (f *failingFile) Write(p []byte) (int, error) {
+	f.writes++
+	if f.writes > 1 {
+		return 0, syscall.ENOSPC
+	}
+	return len(p), nil
+}
+
+func (f *failingFile) Close() error {
+	f.closed = true
+	return nil
+}
+
+// A disk failure mid-recording is reported as soon as it happens (so the
+// egress can fail), exactly once, GStreamer's writes never block, and Close
+// returns the same error.
+func TestFileEncryptorReportsWriteFailureEarly(t *testing.T) {
+	f := &failingFile{}
+	reported := make(chan error, 4)
+	e, err := newFileEncryptor(f, testKey(t), func(err error) { reported <- err })
+	require.NoError(t, err)
+
+	// More than a pipe buffer, so a stalled reader would block this loop.
+	chunk := make([]byte, 64*1024)
+	for i := 0; i < 64; i++ {
+		_, err := syscall.Write(e.Fd(), chunk)
+		require.NoError(t, err)
+	}
+
+	select {
+	case err := <-reported:
+		require.ErrorIs(t, err, syscall.ENOSPC)
+	case <-time.After(5 * time.Second):
+		t.Fatal("write failure was not reported before Close")
+	}
+
+	require.ErrorIs(t, e.Close(), syscall.ENOSPC)
+	require.True(t, f.closed)
+	require.Len(t, reported, 0, "onError must be called once")
 }

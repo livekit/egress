@@ -147,15 +147,24 @@ type FileEncryptor struct {
 }
 
 // NewFileEncryptor creates path (mode 0600) and starts encrypting into it.
-func NewFileEncryptor(path string, key []byte) (*FileEncryptor, error) {
-	r, w, err := os.Pipe()
+//
+// If writing to the file fails, onError (which may be nil) is called once, as
+// soon as it happens, so the caller can stop the recording instead of finding
+// out at Close. Later data is still read and dropped so GStreamer never blocks;
+// Close returns the same error.
+func NewFileEncryptor(path string, key []byte, onError func(error)) (*FileEncryptor, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	return newFileEncryptor(f, key, onError)
+}
+
+// newFileEncryptor encrypts into f and closes it when finished.
+func newFileEncryptor(f io.WriteCloser, key []byte, onError func(error)) (*FileEncryptor, error) {
+	r, w, err := os.Pipe()
 	if err != nil {
-		_ = r.Close()
-		_ = w.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	ew, err := NewWriter(f, key)
@@ -170,6 +179,9 @@ func NewFileEncryptor(path string, key []byte) (*FileEncryptor, error) {
 	go func() {
 		_, err := io.Copy(ew, r)
 		if err != nil {
+			if onError != nil {
+				onError(err)
+			}
 			// Keep reading so GStreamer never blocks on a full pipe.
 			_, _ = io.Copy(io.Discard, r)
 		} else {
