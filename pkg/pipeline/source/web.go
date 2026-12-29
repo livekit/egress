@@ -166,6 +166,8 @@ func (s *WebSource) createPulseSink(ctx context.Context, p *config.PipelineConfi
 		fmt.Sprintf("sink_name=\"%s\"", p.Info.EgressId),
 		fmt.Sprintf("sink_properties=device.description=\"%s\"", p.Info.EgressId),
 		fmt.Sprintf("rate=%d", pulse.SinkSampleRate),
+		// otherwise the sink fills 2s ahead before chrome connects, and chrome's playback stalls until that time has passed
+		"norewinds=1",
 	)
 	var b bytes.Buffer
 	l := medialogutils.NewCmdLogger(func(s string) {

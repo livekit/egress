@@ -88,6 +88,32 @@ func TestComputeCleanCadence(t *testing.T) {
 	require.GreaterOrEqual(t, s.Score, 90.0, "clean recording should score ≥90")
 }
 
+func TestQuantizePairsAcrossSecondBoundary(t *testing.T) {
+	// Beeps land just before the integer second and flashes just after it.
+	// The stray beep is the linear median of the fractional offsets.
+	beeps := []avsync.Beep{{PTS: 540 * time.Millisecond, Participant: "p0"}}
+	var flashes []avsync.Flash
+	for i := 0; i < 10; i++ {
+		base := time.Duration(i+2) * time.Second
+		beeps = append(beeps, avsync.Beep{PTS: base - 20*time.Millisecond, Participant: "p0"})
+		flashes = append(flashes, avsync.Flash{PTS: base + 40*time.Millisecond, Participant: "p0"})
+	}
+
+	obs := Quantize(&avsync.Result{Beeps: beeps, Flashes: flashes})
+
+	pairs := 0
+	for _, b := range obs.Buckets {
+		if len(b.Flashes["p0"]) == 0 {
+			continue
+		}
+		require.Len(t, b.Flashes["p0"], 1)
+		require.Len(t, b.Beeps["p0"], 1)
+		require.Equal(t, 60*time.Millisecond, b.Flashes["p0"][0].PTS-b.Beeps["p0"][0].PTS)
+		pairs++
+	}
+	require.Equal(t, 10, pairs)
+}
+
 func TestComputeMultiParticipantAligned(t *testing.T) {
 	// Three participants flashing simultaneously at 1Hz, mixed audio.
 	// All events share the same fracLag (snapped to one NTP timeline).

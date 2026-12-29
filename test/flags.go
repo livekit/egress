@@ -16,7 +16,10 @@
 
 package test
 
-import "github.com/livekit/egress/pkg/types"
+import (
+	"github.com/livekit/egress/pkg/types"
+	"github.com/livekit/protocol/livekit"
+)
 
 const (
 	runRoom           = 0b1 << 0
@@ -26,8 +29,10 @@ const (
 	runTrack          = 0b1 << 4
 	runTemplate       = 0b1 << 5
 	runMedia          = 0b1 << 6
+	// Media requests that write MCAP or skip re-encoding
+	runMCAPPassthrough = 0b1 << 7
 
-	runAllRequests = 0b1111111
+	runAllRequests = 0b11111111
 
 	runFile     = 0b1 << 31
 	runStream   = 0b1 << 30
@@ -49,6 +54,17 @@ var runRequestType = map[types.RequestType]uint{
 	types.RequestTypeMedia:          runMedia,
 }
 
+// requestFlag returns the request group a test case belongs to.
+func requestFlag(test *testCase) uint {
+	if test.requestType == types.RequestTypeMedia {
+		mcap := test.fileOptions != nil && test.fileType == livekit.EncodedFileType_MCAP
+		if mcap || test.passthrough {
+			return runMCAPPassthrough
+		}
+	}
+	return runRequestType[test.requestType]
+}
+
 func (r *Runner) updateFlagset() {
 	switch {
 	case r.RoomTestsOnly:
@@ -64,7 +80,7 @@ func (r *Runner) updateFlagset() {
 	case r.TemplateTestsOnly:
 		r.shouldRun |= runTemplate
 	case r.MediaTestsOnly:
-		r.shouldRun |= runMedia
+		r.shouldRun |= runMedia | runMCAPPassthrough
 	default:
 		r.shouldRun |= runAllRequests
 	}

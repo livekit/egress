@@ -586,6 +586,53 @@ func TestMergeInAccumulator_SumsAcrossHandlers(t *testing.T) {
 	require.Equal(t, 8.0, findMetric(t, s.endedAccumulator[0], "type", "file", "status", "success").Counter.GetValue())
 }
 
+func TestMergeInAccumulator_EndsWhatADeadHandlerLeftOpen(t *testing.T) {
+	const scraped = `# TYPE livekit_egress_destinations_attached_total counter
+livekit_egress_destinations_attached_total{type="track",output_kind="file"} 1
+livekit_egress_destinations_attached_total{type="room_composite",output_kind="stream"} 3
+# TYPE livekit_egress_destinations_detached_total counter
+livekit_egress_destinations_detached_total{type="room_composite",output_kind="stream"} 1
+# TYPE livekit_egress_production_stalls_total counter
+livekit_egress_production_stalls_total{type="track",output_kind="file"} 1
+# TYPE livekit_egress_delivery_stalls_total counter
+livekit_egress_delivery_stalls_total{type="room_composite",output_kind="stream"} 4
+# TYPE livekit_egress_delivery_stall_ends_total counter
+livekit_egress_delivery_stall_ends_total{type="room_composite",output_kind="stream"} 3
+`
+	pm := newTestProcessManager("EG_a", "EG_b")
+	s := &MetricsService{pm: pm}
+	for _, id := range []string{"EG_a", "EG_b"} {
+		families, err := deserializeMetrics(id, scraped)
+		require.NoError(t, err)
+		pm.StoreAccumulatableMetrics(id, families)
+		s.MergeInAccumulator(id)
+	}
+
+	out, err := s.gatherHandlerMetrics()
+	require.NoError(t, err)
+	byName := make(map[string]*dto.MetricFamily)
+	for _, f := range out {
+		byName[f.GetName()] = f
+	}
+
+	file := []string{"type", "track", "output_kind", "file"}
+	stream := []string{"type", "room_composite", "output_kind", "stream"}
+	for _, tc := range []struct {
+		starts, ends string
+		labels       []string
+		want         float64
+	}{
+		{"livekit_egress_destinations_attached_total", "livekit_egress_destinations_detached_total", file, 2},
+		{"livekit_egress_destinations_attached_total", "livekit_egress_destinations_detached_total", stream, 6},
+		{"livekit_egress_production_stalls_total", "livekit_egress_production_stall_ends_total", file, 2},
+		{"livekit_egress_delivery_stalls_total", "livekit_egress_delivery_stall_ends_total", stream, 8},
+	} {
+		require.Contains(t, byName, tc.ends)
+		require.Equal(t, tc.want, findMetric(t, byName[tc.starts], tc.labels...).Counter.GetValue(), tc.starts)
+		require.Equal(t, tc.want, findMetric(t, byName[tc.ends], tc.labels...).Counter.GetValue(), tc.ends)
+	}
+}
+
 func TestStoreProcessEndedMetrics_MergesImmediately(t *testing.T) {
 	pm := newTestProcessManager("EG_a")
 	s := &MetricsService{pm: pm}

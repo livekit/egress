@@ -124,10 +124,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        integration_type: [file-room, file-track, file-media, stream, segments, images, multi, edge]
+        integration_type: [file-room, file-web, file-track, file-media, file-mcap-passthrough, stream, segments, images, multi, edge]
     runs-on: ubuntu-latest-m
     steps:
-      - uses: shogo82148/actions-setup-redis@ae0182647afadb63583dd695f4312b6965fc28df # v1.61.0
+      - uses: shogo82148/actions-setup-redis@6271850858c90683f669ba2e66eb4bd2100c5d99 # v1.66.0
         with:
           redis-version: '6.x'
           auto-start: true

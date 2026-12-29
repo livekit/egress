@@ -132,14 +132,20 @@ func NewRunner(t *testing.T) *Runner {
 		r.MediaTestsOnly = true
 		r.RoomName = fmt.Sprintf("media-integration-%d", rand.Intn(100))
 	case "file-room":
-		r.shouldRun = runFile | runRoom | runWeb | runTemplate
+		r.shouldRun = runFile | runRoom
 		r.RoomName = fmt.Sprintf("file-room-integration-%d", rand.Intn(100))
+	case "file-web":
+		r.shouldRun = runFile | runWeb | runTemplate
+		r.RoomName = fmt.Sprintf("file-web-integration-%d", rand.Intn(100))
 	case "file-track":
 		r.shouldRun = runFile | runTrackComposite | runTrack
 		r.RoomName = fmt.Sprintf("file-track-integration-%d", rand.Intn(100))
 	case "file-media":
 		r.shouldRun = runFile | runMedia | runParticipant
 		r.RoomName = fmt.Sprintf("file-media-integration-%d", rand.Intn(100))
+	case "file-mcap-passthrough":
+		r.shouldRun = runFile | runMCAPPassthrough
+		r.RoomName = fmt.Sprintf("file-mcap-passthrough-integration-%d", rand.Intn(100))
 	case "file":
 		r.FileTestsOnly = true
 		r.RoomName = fmt.Sprintf("file-integration-%d", rand.Intn(100))

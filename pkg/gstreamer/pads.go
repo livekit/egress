@@ -85,9 +85,13 @@ func createGhostPadsLocked(src, sink *Bin, queue *gst.Element) (*gst.GhostPad, *
 		return gst.PadProbeOK
 	})
 
-	srcGhostPad := gst.NewGhostPad(fmt.Sprintf("%s_%s_sink", srcName, sinkName), srcPad)
+	// a ghost pad that has a target before it is active fails the pushes of a streaming target
+	srcGhostPad := gst.NewGhostPadNoTarget(fmt.Sprintf("%s_%s_sink", srcName, sinkName), gst.PadDirectionSource)
 	src.pads[sinkName] = srcGhostPad
 	src.bin.AddPad(srcGhostPad.Pad)
+	if !srcGhostPad.SetTarget(srcPad) {
+		return nil, nil, errors.ErrGhostPadFailed
+	}
 
 	if queue != nil {
 		if padReturn := queue.GetStaticPad("src").Link(sinkPad); padReturn != gst.PadLinkOK {

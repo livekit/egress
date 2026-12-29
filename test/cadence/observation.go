@@ -15,14 +15,14 @@
 package cadence
 
 import (
-	"slices"
+	"math"
 	"time"
 
 	"github.com/livekit/media-samples/avsync"
 )
 
 // Observation bins detected beeps and flashes by integer second of
-// recording PTS. Offset is the global median fractional offset;
+// recording PTS. Offset is the global circular median fractional offset;
 // beepRefs/flashRefs are per-participant medians used by hasOutlier
 // (so systematic cross-track/cross-participant offsets don't block
 // stabilization — those are measured separately as av-sync).
@@ -63,10 +63,9 @@ func Quantize(result *avsync.Result) *Observation {
 			maxPTS = f.PTS
 		}
 	}
-	slices.Sort(fracs)
 
 	// center buckets around the median fractional pts
-	obs.Offset = fracs[len(fracs)/2]
+	obs.Offset = circularMedian(fracs)
 	getBucket := func(t time.Duration) int64 {
 		adj := t + 500*time.Millisecond
 		if obs.Offset > 500*time.Millisecond {
@@ -189,6 +188,23 @@ func wrappedFracDiff(a, b time.Duration) time.Duration {
 		d += time.Second
 	}
 	return d
+}
+
+// circularMedian returns the element of fracs with the smallest total distance
+// to the others on a 1-second circle.
+func circularMedian(fracs []time.Duration) time.Duration {
+	var best time.Duration
+	bestCost := time.Duration(math.MaxInt64)
+	for _, candidate := range fracs {
+		var cost time.Duration
+		for _, f := range fracs {
+			cost += absDuration(wrappedFracDiff(f, candidate))
+		}
+		if cost < bestCost {
+			best, bestCost = candidate, cost
+		}
+	}
+	return best
 }
 
 // earliestPTS returns the smallest PTS across all events in the bucket;

@@ -62,6 +62,31 @@
       "groupName": "pion deps"
     },
     {
+      "description": "server-sdk-go is pinned to its alt_warp branch, and pion/webrtc is overridden by a replace directive pointing at our fork, so a release bump of the first doesn't build and a bump of the second changes nothing. Both are updated by hand together with the forks.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": [
+        "github.com/livekit/server-sdk-go/v2",
+        "github.com/pion/webrtc/v4"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Our pion fork tags are semver prereleases (v4.2.29-warp.1), so with ignoreUnstable Renovate never proposes a tag on a newer upstream version. They get their own PR, separate from the other first-party deps.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": [
+        "github.com/livekit/webrtc-pion/v4",
+        "github.com/livekit/ice/v4"
+      ],
+      "ignoreUnstable": false,
+      "groupName": "pion forks"
+    },
+    {
+      "description": "pion/rtp's v2.0.0 tag is an abandoned 2021 attempt at a /v2 module: upstream went back to v1 and keeps releasing there, so the v2 module is years behind and is never a real upgrade",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/pion/rtp"],
+      "allowedVersions": "!/^v?2\\./"
+    },
+    {
       "description": "go-gst is overridden by a replace directive pointing at our fork, so its require line is only a version floor and bumping it changes nothing; go-glib is held at the version the fork builds against. Renovate keeps no link between a require line and the replace that overrides it, so this list is maintained by hand alongside go.mod; the fork itself is still updated.",
       "matchManagers": ["gomod"],
       "matchPackageNames": [

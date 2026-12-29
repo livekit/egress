@@ -15,6 +15,7 @@
 package stats
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -41,10 +42,23 @@ func FilterHandlerFamilies(in []*dto.MetricFamily) []*dto.MetricFamily {
 	return out
 }
 
+// CounterPair names a counter of starts and the counter of their ends; the difference is the number open now.
+type CounterPair struct {
+	Starts, Ends string
+}
+
+// HandlerCounterPairs lists the pairs a handler exports.
+var HandlerCounterPairs = []CounterPair{
+	{HandlerMetricPrefix + "destinations_attached_total", HandlerMetricPrefix + "destinations_detached_total"},
+	{HandlerMetricPrefix + "production_stalls_total", HandlerMetricPrefix + "production_stall_ends_total"},
+	{HandlerMetricPrefix + "delivery_stalls_total", HandlerMetricPrefix + "delivery_stall_ends_total"},
+}
+
 type HandlerMonitor struct {
 	uploadsCounter       *prometheus.CounterVec
 	uploadsResponseTime  *prometheus.HistogramVec
 	backupCounter        *prometheus.CounterVec
+	timeToActive         *prometheus.HistogramVec
 	finalizationDuration *prometheus.HistogramVec
 	streamReconnects     *prometheus.CounterVec
 	destinationsAttached *prometheus.CounterVec
@@ -52,6 +66,11 @@ type HandlerMonitor struct {
 	productionStalls     *prometheus.CounterVec
 	productionStallEnds  *prometheus.CounterVec
 	productionStallTime  *prometheus.HistogramVec
+	deliveryStalls       *prometheus.CounterVec
+	deliveryStallEnds    *prometheus.CounterVec
+	deliveryStallTime    *prometheus.HistogramVec
+	streamDowntime       *prometheus.CounterVec
+	droppedMedia         *prometheus.CounterVec
 }
 
 func NewHandlerMonitor(nodeID, clusterID string) *HandlerMonitor {
@@ -87,6 +106,15 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		Help:        "number of writes to backup storage location by output type",
 		ConstLabels: constantLabels,
 	}, []string{"output_type"})
+
+	m.timeToActive = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "time_to_active_seconds",
+		Help:        "Seconds from the start request to ACTIVE by request type and output kinds; an egress that never becomes active is not observed.",
+		Buckets:     []float64{0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 20, 30, 60, 120, 300},
+		ConstLabels: constantLabels,
+	}, []string{labelType, labelOutputs})
 
 	m.finalizationDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace:   promNamespace,
@@ -148,10 +176,63 @@ func newHandlerMonitor(nodeID, clusterID string, reg prometheus.Registerer) *Han
 		ConstLabels: constantLabels,
 	}, destinationLabels)
 
-	reg.MustRegister(
-		m.uploadsCounter, m.uploadsResponseTime, m.backupCounter, m.finalizationDuration, m.streamReconnects,
-		m.destinationsAttached, m.destinationsDetached, m.productionStalls, m.productionStallEnds, m.productionStallTime,
-	)
+	m.deliveryStalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "delivery_stalls_total",
+		Help:        "Number of times media the pipeline produced stopped reaching a destination on time: a stream disconnected or silent, or segment uploads behind; minus delivery_stall_ends_total is the number delivery-stalled now.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.deliveryStallEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "delivery_stall_ends_total",
+		Help:        "Number of delivery stalls that ended, by recovery, by a production stall taking over or by the destination going away.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.deliveryStallTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "delivery_stall_seconds",
+		Help:        "Duration of ended delivery stalls in seconds; time inside a production stall is not included.",
+		Buckets:     []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800},
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.streamDowntime = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "stream_downtime_seconds_total",
+		Help:        "Seconds destinations spent delivery-stalled, added while each stall is open.",
+		ConstLabels: constantLabels,
+	}, destinationLabels)
+
+	m.droppedMedia = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace:   promNamespace,
+		Subsystem:   promSubsystem,
+		Name:        "dropped_media_seconds_total",
+		Help:        "Seconds of media dropped inside the pipeline, by where: ahead of the mix (track_queue, mixer), between the mix and the outputs (post_mixer), or on the way to one output (output, with its output_kind).",
+		ConstLabels: constantLabels,
+	}, []string{labelType, labelMediaKind, labelPoint, labelOutputKind})
+
+	m.uploadsCounter = registerCollector(reg, m.uploadsCounter)
+	m.uploadsResponseTime = registerCollector(reg, m.uploadsResponseTime)
+	m.backupCounter = registerCollector(reg, m.backupCounter)
+	m.timeToActive = registerCollector(reg, m.timeToActive)
+	m.finalizationDuration = registerCollector(reg, m.finalizationDuration)
+	m.streamReconnects = registerCollector(reg, m.streamReconnects)
+	m.destinationsAttached = registerCollector(reg, m.destinationsAttached)
+	m.destinationsDetached = registerCollector(reg, m.destinationsDetached)
+	m.productionStalls = registerCollector(reg, m.productionStalls)
+	m.productionStallEnds = registerCollector(reg, m.productionStallEnds)
+	m.productionStallTime = registerCollector(reg, m.productionStallTime)
+	m.deliveryStalls = registerCollector(reg, m.deliveryStalls)
+	m.deliveryStallEnds = registerCollector(reg, m.deliveryStallEnds)
+	m.deliveryStallTime = registerCollector(reg, m.deliveryStallTime)
+	m.streamDowntime = registerCollector(reg, m.streamDowntime)
+	m.droppedMedia = registerCollector(reg, m.droppedMedia)
 
 	return m
 }
@@ -170,6 +251,10 @@ func (m *HandlerMonitor) IncUploadCountFailure(uploadType string, status string,
 
 func (m *HandlerMonitor) IncBackupStorageWrites(outputType string) {
 	m.backupCounter.With(prometheus.Labels{"output_type": outputType}).Add(1)
+}
+
+func (m *HandlerMonitor) ObserveTimeToActive(requestType, outputs string, elapsed time.Duration) {
+	m.timeToActive.With(prometheus.Labels{labelType: requestType, labelOutputs: outputs}).Observe(elapsed.Seconds())
 }
 
 func (m *HandlerMonitor) ObserveFinalization(requestType, outputs string, elapsed time.Duration) {
@@ -198,6 +283,30 @@ func (m *HandlerMonitor) ProductionStallEnded(requestType, outputKind string, st
 	m.productionStallTime.With(labels).Observe(stalledFor.Seconds())
 }
 
+func (m *HandlerMonitor) DeliveryStallStarted(requestType, outputKind string) {
+	m.deliveryStalls.With(prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}).Inc()
+}
+
+func (m *HandlerMonitor) DeliveryStallEnded(requestType, outputKind string, stalledFor time.Duration) {
+	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
+	m.deliveryStallEnds.With(labels).Inc()
+	m.deliveryStallTime.With(labels).Observe(stalledFor.Seconds())
+}
+
+func (m *HandlerMonitor) DeliveryDowntime(requestType, outputKind string, downtime time.Duration) {
+	labels := prometheus.Labels{labelType: requestType, labelOutputKind: outputKind}
+	m.streamDowntime.With(labels).Add(downtime.Seconds())
+}
+
+func (m *HandlerMonitor) DroppedMedia(requestType, mediaKind, point, outputKind string, dropped time.Duration) {
+	m.droppedMedia.With(prometheus.Labels{
+		labelType:       requestType,
+		labelMediaKind:  mediaKind,
+		labelPoint:      point,
+		labelOutputKind: outputKind,
+	}).Add(dropped.Seconds())
+}
+
 func (m *HandlerMonitor) RegisterSegmentsChannelSizeGauge(nodeID, clusterID, egressID string, channelSizeFunction func() float64) {
 	segmentsUploadsGauge := prometheus.NewGaugeFunc(
 		prometheus.GaugeOpts{
@@ -220,4 +329,17 @@ func (m *HandlerMonitor) RegisterPlaylistChannelSizeGauge(nodeID, clusterID, egr
 			ConstLabels: prometheus.Labels{labelNodeID: nodeID, labelClusterID: clusterID, "egress_id": egressID},
 		}, channelSizeFunction)
 	prometheus.MustRegister(playlistUploadsGauge)
+}
+
+func registerCollector[T prometheus.Collector](reg prometheus.Registerer, c T) T {
+	if err := reg.Register(c); err != nil {
+		var are prometheus.AlreadyRegisteredError
+		if errors.As(err, &are) {
+			if existing, ok := are.ExistingCollector.(T); ok {
+				return existing
+			}
+		}
+		panic(err)
+	}
+	return c
 }

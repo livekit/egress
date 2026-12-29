@@ -17,6 +17,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -31,6 +33,7 @@ import (
 	"github.com/livekit/egress/pkg/gstreamer"
 	"github.com/livekit/egress/pkg/ipc"
 	"github.com/livekit/egress/pkg/pipeline/source"
+	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/rpc"
@@ -82,11 +85,14 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	tmpDir := t.TempDir()
 	outputPath := filepath.Join(tmpDir, "out.ogg")
 
+	const requestAge = 5 * time.Second
+
 	// audio-only room composite: SDK source type, silence generator input
 	req := &rpc.StartEgressRequest{
-		EgressId: "EG_controllerTest",
-		Token:    "token",
-		WsUrl:    "wss://test",
+		EgressId:    "EG_controllerTest",
+		RequestedAt: time.Now().Add(-requestAge).UnixNano(),
+		Token:       "token",
+		WsUrl:       "wss://test",
 		Request: &rpc.StartEgressRequest_RoomComposite{
 			RoomComposite: &livekit.RoomCompositeEgressRequest{
 				RoomName:  "controller-test",
@@ -105,6 +111,7 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 
 	// the destination counters are shared by the whole process, so the run is measured as a difference
 	before := readDestinationCounts(t, "file")
+	activeCountBefore, activeSumBefore := readTimeToActive(t)
 
 	src := &staticSource{startedAt: time.Now().UnixNano()}
 	c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
@@ -181,6 +188,117 @@ func TestUnsolicitedEOSBeforeSendEOS(t *testing.T) {
 	require.Equal(t, 1.0, after.attached-before.attached)
 	require.Equal(t, 1.0, after.detached-before.detached)
 	require.Zero(t, after.stalls-before.stalls)
+
+	// becoming ACTIVE observes the time since the request, which is older than the pipeline by requestAge
+	activeCount, activeSum := readTimeToActive(t)
+	require.EqualValues(t, 1, activeCount-activeCountBefore)
+	require.GreaterOrEqual(t, activeSum-activeSumBefore, requestAge.Seconds())
+	require.Less(t, activeSum-activeSumBefore, (requestAge + time.Minute).Seconds())
+}
+
+// A stream whose destination refuses the connection fails on its own: the egress becomes active and completes its file.
+func TestStreamFailureKeepsOtherOutputs(t *testing.T) {
+	for _, test := range []struct {
+		protocol livekit.StreamProtocol
+		network  string
+		url      string
+	}{
+		{livekit.StreamProtocol_RTMP, "tcp", "rtmp://%s/live/key"},
+		{livekit.StreamProtocol_SRT, "udp", "srt://%s"},
+	} {
+		t.Run(test.protocol.String(), func(t *testing.T) {
+			tmpDir := t.TempDir()
+			outputPath := filepath.Join(tmpDir, "out.mp4")
+			conf, err := config.NewPipelineConfig(
+				fmt.Sprintf("tmp_dir: %s\ntemplate_base: http://localhost", tmpDir),
+				&rpc.StartEgressRequest{
+					EgressId: "EG_streamFailureTest",
+					Token:    "token",
+					WsUrl:    "wss://test",
+					Request: &rpc.StartEgressRequest_RoomComposite{
+						RoomComposite: &livekit.RoomCompositeEgressRequest{
+							RoomName:    "controller-test",
+							AudioOnly:   true,
+							FileOutputs: []*livekit.EncodedFileOutput{{Filepath: outputPath}},
+							StreamOutputs: []*livekit.StreamOutput{{
+								Protocol: test.protocol,
+								Urls:     []string{fmt.Sprintf(test.url, closedAddr(t, test.network))},
+							}},
+						},
+					},
+				},
+			)
+			require.NoError(t, err)
+
+			src := &staticSource{startedAt: time.Now().UnixNano()}
+			c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
+				return src, nil
+			})
+			require.NoError(t, err)
+
+			infoCh := make(chan *livekit.EgressInfo, 1)
+			go func() { infoCh <- c.Run(context.Background()) }()
+
+			select {
+			case <-c.playing.Watch():
+			case info := <-infoCh:
+				t.Fatalf("egress ended with %s: %s", info.Status, info.Error)
+			case <-time.After(10 * time.Second):
+				t.Fatal("pipeline did not reach PLAYING")
+			}
+			require.Eventually(t, func() bool { return c.OutputCount.Load() == 1 }, 10*time.Second, 10*time.Millisecond,
+				"the failed stream is still counted as an output")
+			c.SendEOS(context.Background(), "test end")
+
+			select {
+			case info := <-infoCh:
+				require.Equal(t, livekit.EgressStatus_EGRESS_COMPLETE, info.Status, info.Error)
+				require.Len(t, info.StreamResults, 1)
+				require.Equal(t, livekit.StreamInfo_FAILED, info.StreamResults[0].Status)
+			case <-time.After(10 * time.Second):
+				t.Fatal("Run did not return")
+			}
+			stat, err := os.Stat(outputPath)
+			require.NoError(t, err)
+			require.NotZero(t, stat.Size())
+		})
+	}
+}
+
+// closedAddr returns a local address that nothing listens on.
+func closedAddr(t *testing.T, network string) string {
+	t.Helper()
+
+	if network == "udp" {
+		conn, err := net.ListenPacket(network, "127.0.0.1:0")
+		require.NoError(t, err)
+		defer conn.Close()
+		return conn.LocalAddr().String()
+	}
+	l, err := net.Listen(network, "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().String()
+}
+
+// readTimeToActive sums the time-to-active histogram's sample count and sum over every series in the default registry.
+func readTimeToActive(t *testing.T) (uint64, float64) {
+	t.Helper()
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var count uint64
+	var sum float64
+	for _, f := range families {
+		if f.GetName() != "livekit_egress_time_to_active_seconds" {
+			continue
+		}
+		for _, m := range f.Metric {
+			count += m.Histogram.GetSampleCount()
+			sum += m.Histogram.GetSampleSum()
+		}
+	}
+	return count, sum
 }
 
 type destinationCounts struct {
@@ -420,4 +538,76 @@ func TestUpdateStreamAfterDeadline(t *testing.T) {
 		require.NotContains(t, err.Error(), "canceled")
 		require.EqualValues(t, 1, c.OutputCount.Load())
 	})
+}
+
+// overtakingClient holds the first update until a later one has been delivered, or until none has arrived for a while.
+type overtakingClient struct {
+	nopIPCClient
+	calls     atomic.Int32
+	started   chan struct{}
+	overtaken chan struct{}
+	delivered chan livekit.EgressStatus
+}
+
+func (c *overtakingClient) HandlerUpdate(_ context.Context, info *livekit.EgressInfo, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	if c.calls.Inc() > 1 {
+		c.delivered <- info.Status
+		close(c.overtaken)
+		return &emptypb.Empty{}, nil
+	}
+
+	close(c.started)
+	select {
+	case <-c.overtaken:
+	case <-time.After(500 * time.Millisecond):
+	}
+	c.delivered <- info.Status
+	return &emptypb.Empty{}, nil
+}
+
+// An RTMP stream starts on its sink's thread while the pipeline reaches PLAYING on the main loop. The
+// service keeps the last update it receives, so the STARTING snapshot must not arrive after the ACTIVE one.
+func TestConcurrentUpdatesStayInOrder(t *testing.T) {
+	const streamID = "stream"
+	streams := &config.StreamConfig{}
+	streams.OutputType = types.OutputTypeRTMP
+	streams.Streams.Store("rtmp://test", &config.Stream{
+		StreamID:   streamID,
+		StreamInfo: &livekit.StreamInfo{Status: livekit.StreamInfo_ACTIVE},
+	})
+	client := &overtakingClient{
+		started:   make(chan struct{}),
+		overtaken: make(chan struct{}),
+		delivered: make(chan livekit.EgressStatus, 2),
+	}
+	c := &Controller{
+		PipelineConfig: &config.PipelineConfig{
+			Info:    &livekit.EgressInfo{Status: livekit.EgressStatus_EGRESS_STARTING},
+			Outputs: map[types.EgressType][]config.OutputConfig{types.EgressTypeStream: {streams}},
+		},
+		ipcServiceClient: client,
+		monitor:          stats.NewHandlerMonitor(t.Name(), ""),
+	}
+
+	go c.updateStreamStartTime(streamID)
+	select {
+	case <-client.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream start sent no update")
+	}
+	go c.updateStartTime(time.Now().UnixNano())
+
+	var got []livekit.EgressStatus
+	for range 2 {
+		select {
+		case status := <-client.delivered:
+			got = append(got, status)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for updates, got %v", got)
+		}
+	}
+	require.Equal(t, []livekit.EgressStatus{
+		livekit.EgressStatus_EGRESS_STARTING,
+		livekit.EgressStatus_EGRESS_ACTIVE,
+	}, got, "an older update was delivered last")
 }

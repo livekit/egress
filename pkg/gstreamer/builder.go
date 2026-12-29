@@ -22,28 +22,56 @@ import (
 	"github.com/livekit/egress/pkg/errors"
 )
 
+// BuildQueue builds a queue whose monitor, if it is leaky, is not kept. Bin.BuildQueue keeps it.
 func BuildQueue(name string, latency time.Duration, leaky bool) (*gst.Element, error) {
+	queue, _, err := buildQueue(name, latency, leaky)
+	return queue, err
+}
+
+// BuildQueue builds a queue and, if it is leaky, keeps its monitor under tag for the life of the pipeline.
+func (b *Bin) BuildQueue(name string, latency time.Duration, leaky bool, tag QueueTag) (*gst.Element, error) {
+	queue, monitor, err := buildQueue(name, latency, leaky)
+	if err != nil {
+		return nil, err
+	}
+	b.monitors.add(tag, monitor)
+	return queue, nil
+}
+
+// BuildLeakyQueue builds a queue that leaks downstream and returns its monitor, kept under tag, with it.
+func (b *Bin) BuildLeakyQueue(name string, latency time.Duration, tag QueueTag) (*gst.Element, *LeakyQueueMonitor, error) {
+	queue, monitor, err := buildQueue(name, latency, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	b.monitors.add(tag, monitor)
+	return queue, monitor, nil
+}
+
+func buildQueue(name string, latency time.Duration, leaky bool) (*gst.Element, *LeakyQueueMonitor, error) {
 	queue, err := gst.NewElementWithName("queue", name)
 	if err != nil {
-		return nil, errors.ErrGstPipelineError(err)
+		return nil, nil, errors.ErrGstPipelineError(err)
 	}
 	if latency > 0 {
 		if err = queue.SetProperty("max-size-time", uint64(latency)); err != nil {
-			return nil, errors.ErrGstPipelineError(err)
+			return nil, nil, errors.ErrGstPipelineError(err)
 		}
 		if err = queue.SetProperty("max-size-bytes", uint(0)); err != nil {
-			return nil, errors.ErrGstPipelineError(err)
+			return nil, nil, errors.ErrGstPipelineError(err)
 		}
 		if err = queue.SetProperty("max-size-buffers", uint(0)); err != nil {
-			return nil, errors.ErrGstPipelineError(err)
+			return nil, nil, errors.ErrGstPipelineError(err)
 		}
 	}
+
+	var monitor *LeakyQueueMonitor
 	if leaky {
 		queue.SetArg("leaky", "downstream")
-		NewLeakyQueueMonitor(name, queue)
+		monitor = NewLeakyQueueMonitor(name, queue)
 	}
 
-	return queue, nil
+	return queue, monitor, nil
 }
 
 func BuildAudioRate(name string, tolerance time.Duration) (*gst.Element, error) {

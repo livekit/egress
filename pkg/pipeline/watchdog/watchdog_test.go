@@ -15,6 +15,7 @@
 package watchdog
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +29,10 @@ type recording struct {
 	mu                                 deadlock.Mutex
 	attached, detached, started, ended int
 	durations                          []time.Duration
+
+	deliveryStarted, deliveryEnded int
+	deliveryDurations              []time.Duration
+	downtime                       time.Duration
 }
 
 func (r *recording) DestinationAttached(string, string) {
@@ -55,10 +60,55 @@ func (r *recording) ProductionStallEnded(_, _ string, d time.Duration) {
 	r.mu.Unlock()
 }
 
+func (r *recording) DeliveryStallStarted(string, string) {
+	r.mu.Lock()
+	r.deliveryStarted++
+	r.mu.Unlock()
+}
+
+func (r *recording) DeliveryStallEnded(_, _ string, d time.Duration) {
+	r.mu.Lock()
+	r.deliveryEnded++
+	r.deliveryDurations = append(r.deliveryDurations, d)
+	r.mu.Unlock()
+}
+
+func (r *recording) DeliveryDowntime(_, _ string, d time.Duration) {
+	r.mu.Lock()
+	r.downtime += d
+	r.mu.Unlock()
+}
+
 func (r *recording) counts() (attached, detached, started, ended int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.attached, r.detached, r.started, r.ended
+}
+
+func (r *recording) delivery() (started, ended int, durations []time.Duration, downtime time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deliveryStarted, r.deliveryEnded, slices.Clone(r.deliveryDurations), r.downtime
+}
+
+// failingSink is a sink whose delivery the test breaks and mends by hand.
+type failingSink struct {
+	since  time.Time
+	reason string
+	asked  int
+}
+
+func (s *failingSink) check(time.Time) (time.Time, string) {
+	s.asked++
+	return s.since, s.reason
+}
+
+func (s *failingSink) fail(since time.Time, reason string) {
+	s.since, s.reason = since, reason
+}
+
+func (s *failingSink) recover() {
+	s.since, s.reason = time.Time{}, ""
 }
 
 // harness drives a watchdog on a clock the test moves by hand.
@@ -198,6 +248,283 @@ func TestWatchdog(t *testing.T) {
 
 		h.advance(100)
 		require.Empty(t, h.check())
+	})
+}
+
+// A destination whose sink registers a delivery check is delivery-stalled while the pipeline produces media for it
+// and the check says the media is not arriving. The stall is measured from the moment the check gives, its downtime
+// is counted while it lasts, and every start is matched by an end.
+func TestDeliveryStall(t *testing.T) {
+	// newStream returns a playing stream destination, its sink, and a tick that moves the clock, feeds the
+	// destination and runs the check.
+	newStream := func() (h *harness, d *Destination, sink *failingSink, tick func(seconds int) []event) {
+		h = newHarness(types.RequestTypeRoomComposite)
+		d = h.Attach(types.EgressTypeStream, "rtmp")
+		touch := d.Input("stream")
+		sink = &failingSink{}
+		d.WatchDelivery(sink.check)
+		h.start()
+		return h, d, sink, func(seconds int) []event {
+			h.advance(seconds)
+			touch()
+			return h.check()
+		}
+	}
+
+	t.Run("a stall opens at the time the sink gives and recovery closes it with the full duration", func(t *testing.T) {
+		h, _, sink, tick := newStream()
+		for s := 0; s < 3; s++ {
+			require.Empty(t, tick(2))
+		}
+
+		sink.fail(h.now.Add(time.Second), "disconnected")
+		events := tick(2)
+		require.Len(t, events, 1)
+		require.True(t, events[0].delivery)
+		require.True(t, events[0].started)
+		require.Equal(t, "disconnected", events[0].reason)
+		require.Equal(t, time.Second, events[0].stalledFor, "measured from the disconnect, not from the tick")
+
+		require.Empty(t, tick(2), "an open stall is reported once")
+		require.Empty(t, tick(2))
+
+		sink.recover()
+		events = tick(2)
+		require.Len(t, events, 1)
+		require.True(t, events[0].delivery)
+		require.True(t, events[0].recovered)
+		require.Equal(t, "disconnected", events[0].reason)
+		require.Equal(t, 7*time.Second, events[0].stalledFor)
+
+		started, ended, durations, downtime := h.r.delivery()
+		require.Equal(t, 1, started)
+		require.Equal(t, 1, ended)
+		require.Equal(t, []time.Duration{7 * time.Second}, durations)
+		require.Equal(t, 7*time.Second, downtime)
+
+		_, _, productionStarted, _ := h.r.counts()
+		require.Equal(t, 0, productionStarted, "production never stalled")
+		require.Empty(t, tick(2), "the closed stall has no second end")
+	})
+
+	t.Run("downtime adds up on every tick while the stall is open", func(t *testing.T) {
+		h, _, sink, tick := newStream()
+		for s := 0; s < 3; s++ {
+			require.Empty(t, tick(2))
+		}
+
+		sink.fail(h.now.Add(-3*time.Second), "silent")
+		want := 3 * time.Second
+		for s := 0; s < 4; s++ {
+			tick(2)
+			want += 2 * time.Second
+			_, _, _, downtime := h.r.delivery()
+			require.Equal(t, want, downtime)
+		}
+
+		sink.recover()
+		require.Len(t, tick(1), 1)
+		_, _, durations, downtime := h.r.delivery()
+		require.Equal(t, []time.Duration{12 * time.Second}, durations)
+		require.Equal(t, 12*time.Second, downtime, "the downtime of a stall adds up to its duration")
+
+		require.Empty(t, tick(2))
+		_, _, _, downtime = h.r.delivery()
+		require.Equal(t, 12*time.Second, downtime, "nothing is counted while delivering")
+	})
+
+	t.Run("a production stall takes precedence and closes an open delivery stall", func(t *testing.T) {
+		h, d, sink, tick := newStream()
+		require.Empty(t, tick(2))
+		sink.fail(h.now, "disconnected")
+		require.Len(t, tick(2), 1)
+
+		h.advance(8)
+		require.Empty(t, h.check(), "quiet for 8 seconds, still a delivery stall")
+
+		h.advance(2)
+		events := h.check()
+		require.Len(t, events, 2)
+		require.False(t, events[0].delivery)
+		require.True(t, events[0].started)
+		require.True(t, events[1].delivery)
+		require.False(t, events[1].started)
+		require.False(t, events[1].recovered, "closed, not recovered")
+		require.Equal(t, 10*time.Second, events[0].stalledFor, "production is stalled from the last media in")
+		require.Equal(t, 2*time.Second, events[1].stalledFor, "delivery is stalled up to the last media in")
+
+		asked := sink.asked
+		h.advance(6)
+		require.Empty(t, h.check())
+		require.Equal(t, asked, sink.asked, "the sink is not asked while production is stalled")
+
+		events = tick(2)
+		require.Len(t, events, 1, "production resumes")
+		require.False(t, events[0].delivery)
+		require.True(t, events[0].recovered)
+
+		events = tick(2)
+		require.Len(t, events, 1, "the sink still reports the disconnect")
+		require.True(t, events[0].delivery)
+		require.True(t, events[0].started)
+		require.Equal(t, 2*time.Second, events[0].stalledFor, "measured from the end of the production stall")
+
+		h.Detach(d)
+		started, ended, durations, downtime := h.r.delivery()
+		require.Equal(t, 2, started)
+		require.Equal(t, 2, ended)
+		require.Equal(t, []time.Duration{2 * time.Second, 2 * time.Second}, durations)
+		require.Equal(t, 4*time.Second, downtime)
+		require.Equal(t, []time.Duration{18 * time.Second}, h.r.durations)
+		require.Equal(t, 22*time.Second, downtime+h.r.durations[0], "every second since the disconnect is counted once")
+	})
+
+	t.Run("a stall the sink reports after the last media in waits for media", func(t *testing.T) {
+		h, _, sink, tick := newStream()
+		require.Empty(t, tick(2))
+
+		h.advance(4)
+		sink.fail(h.now.Add(-time.Second), "disconnected")
+		require.Empty(t, h.check(), "no media since before the disconnect")
+
+		events := tick(2)
+		require.Len(t, events, 1, "media flows again")
+		require.True(t, events[0].delivery)
+		require.Equal(t, 3*time.Second, events[0].stalledFor, "measured from the disconnect")
+
+		h.advance(10)
+		events = h.check()
+		require.Len(t, events, 2, "production stalls and takes over")
+		require.Equal(t, 3*time.Second, events[1].stalledFor, "delivery ends where the production stall starts")
+
+		sink.recover()
+		sink.fail(h.now, "silent")
+		h.advance(2)
+		require.Empty(t, h.check(), "nothing opens while production is stalled")
+		started, ended, _, downtime := h.r.delivery()
+		require.Equal(t, 1, started)
+		require.Equal(t, 1, ended)
+		require.Equal(t, 3*time.Second, downtime)
+	})
+
+	t.Run("a destination that never gets media has no delivery stall", func(t *testing.T) {
+		h := newHarness(types.RequestTypeRoomComposite)
+		d := h.Attach(types.EgressTypeStream, "rtmp")
+		d.Input("stream")
+		sink := &failingSink{}
+		d.WatchDelivery(sink.check)
+		sink.fail(h.now, "disconnected")
+		h.start()
+
+		h.advance(2)
+		require.Empty(t, h.check())
+		h.advance(8)
+		events := h.check()
+		require.Len(t, events, 1)
+		require.False(t, events[0].delivery, "only production is stalled")
+
+		started, ended, _, downtime := h.r.delivery()
+		require.Equal(t, 0, started)
+		require.Equal(t, 0, ended)
+		require.Zero(t, downtime)
+	})
+
+	t.Run("a recovery found while production is quiet ends the stall at the last media in", func(t *testing.T) {
+		h, _, sink, tick := newStream()
+		require.Empty(t, tick(2))
+		sink.fail(h.now, "uploads behind")
+		require.Len(t, tick(2), 1)
+
+		h.advance(4)
+		sink.recover()
+		events := h.check()
+		require.Len(t, events, 1)
+		require.True(t, events[0].recovered)
+		require.Equal(t, 2*time.Second, events[0].stalledFor)
+
+		h.advance(6)
+		events = h.check()
+		require.Len(t, events, 1, "production stalls from the same moment")
+		require.False(t, events[0].delivery)
+		require.Equal(t, 10*time.Second, events[0].stalledFor)
+		_, _, _, downtime := h.r.delivery()
+		require.Equal(t, 2*time.Second, downtime)
+	})
+
+	t.Run("detaching a delivery-stalled destination ends the stall", func(t *testing.T) {
+		h, d, sink, tick := newStream()
+		sink.fail(h.now, "silent")
+		require.Len(t, tick(2), 1)
+
+		h.advance(5)
+		h.Detach(d)
+		started, ended, durations, downtime := h.r.delivery()
+		require.Equal(t, 1, started)
+		require.Equal(t, 1, ended)
+		require.Equal(t, []time.Duration{7 * time.Second}, durations)
+		require.Equal(t, 7*time.Second, downtime)
+		require.Equal(t, 1, h.r.detached)
+
+		asked := sink.asked
+		h.advance(10)
+		require.Empty(t, h.check())
+		require.Equal(t, asked, sink.asked, "a detached destination's sink is not asked")
+	})
+
+	t.Run("the stop ends every open delivery stall", func(t *testing.T) {
+		h := newHarness(types.RequestTypeRoomComposite)
+		rtmp, hls := h.Attach(types.EgressTypeStream, "rtmp"), h.Attach(types.EgressTypeSegments, "hls")
+		touchRTMP, touchHLS := rtmp.Input("stream"), hls.Input("segments")
+		rtmpSink, hlsSink := &failingSink{}, &failingSink{}
+		rtmp.WatchDelivery(rtmpSink.check)
+		hls.WatchDelivery(hlsSink.check)
+		h.start()
+
+		rtmpSink.fail(h.now, "disconnected")
+		h.advance(2)
+		touchRTMP()
+		touchHLS()
+		require.Len(t, h.check(), 1, "only rtmp is stalled")
+
+		h.advance(3)
+		hlsSink.fail(h.now, "uploads behind")
+		h.advance(2)
+		touchRTMP()
+		touchHLS()
+		require.Len(t, h.check(), 1, "hls stalls as well")
+
+		h.advance(1)
+		h.stop()
+		started, ended, durations, downtime := h.r.delivery()
+		require.Equal(t, 2, started)
+		require.Equal(t, started, ended, "every stall started is ended")
+		require.ElementsMatch(t, []time.Duration{8 * time.Second, 3 * time.Second}, durations)
+		require.Equal(t, 11*time.Second, downtime)
+
+		asked := rtmpSink.asked
+		h.advance(100)
+		require.Empty(t, h.check())
+		require.Equal(t, asked, rtmpSink.asked, "no sink is asked after the stop")
+	})
+
+	t.Run("a sink is asked, and its stall measured, from playing", func(t *testing.T) {
+		h := newHarness(types.RequestTypeRoomComposite)
+		d := h.Attach(types.EgressTypeStream, "rtmp")
+		touch := d.Input("stream")
+		sink := &failingSink{}
+		d.WatchDelivery(sink.check)
+
+		sink.fail(h.now, "disconnected")
+		h.advance(30)
+		require.Empty(t, h.check())
+		require.Equal(t, 0, sink.asked, "built but not playing")
+
+		h.start()
+		h.advance(2)
+		touch()
+		events := h.check()
+		require.Len(t, events, 1)
+		require.Equal(t, 2*time.Second, events[0].stalledFor)
 	})
 }
 

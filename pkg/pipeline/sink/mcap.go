@@ -36,6 +36,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/watchdog"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
+	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/logger"
 	lksdk "github.com/livekit/server-sdk-go/v2"
 	"github.com/livekit/server-sdk-go/v2/datatrack"
@@ -71,7 +72,7 @@ func newMCAPSink(
 	wd *watchdog.Watchdog,
 	startedAt func() int64,
 ) (*MCAPSink, error) {
-	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf.Info)
+	u, err := uploader.New(o.StorageConfig, conf.BackupConfig, monitor, conf.StorageObserver, conf)
 	if err != nil {
 		return nil, err
 	}
@@ -355,8 +356,10 @@ func (s *MCAPSink) Close() error {
 		logger.Debugw("mcap upload failed", err)
 		return err
 	}
-	s.FileInfo.Location = location
-	s.FileInfo.Size = size
+	s.conf.UpdateInfo(func(_ *livekit.EgressInfo) {
+		s.FileInfo.Location = location
+		s.FileInfo.Size = size
+	})
 	if s.conf.Manifest != nil {
 		s.conf.Manifest.AddFile(s.StorageFilepath, location)
 	}

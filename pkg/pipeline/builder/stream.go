@@ -48,6 +48,9 @@ const (
 	// and well below even a 32 kbps audio-only stream's per-poll growth (~20 KB),
 	// keeping margin on both sides without eating into low-bitrate headroom.
 	livenessProgressThreshold = 4 * 1024
+
+	// silentAfter is how long a stream that has delivered may write nothing before it is delivery-stalled
+	silentAfter = 10 * time.Second
 )
 
 type StreamBin struct {
@@ -61,12 +64,13 @@ type Stream struct {
 	Conf *config.Stream
 	Bin  *gstreamer.Bin
 
+	parent         *gstreamer.Bin
 	outputType     types.OutputType
+	queueMonitor   *gstreamer.LeakyQueueMonitor
 	sink           *gst.Element
-	keyframes      atomic.Uint64
+	keyframes      *atomic.Uint64
 	reconnections  atomic.Int32
 	disconnectedAt atomic.Time
-	failed         atomic.Bool
 
 	// liveness monitor — detects silently-wedged sinks that stop emitting both data and errors.
 	//
@@ -77,7 +81,7 @@ type Stream struct {
 	// the socket; TCP backpressure ensures it stalls under the same failure modes we
 	// care about (TCP wedge, internal sink wedge, remote close).
 	lastOutBytesTotal int64
-	lastProgressAt    time.Time
+	lastProgressAt    atomic.Time
 	// monitorObservedProgress flips to true the first time the monitor sees byte
 	// growth above livenessProgressThreshold between two ticks — i.e. real
 	// streaming progress, not just RTMP chunk/control traffic from a single
@@ -90,7 +94,7 @@ type Stream struct {
 }
 
 func BuildStreamBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, o *config.StreamConfig) (*StreamBin, error) {
-	b := pipeline.NewBin("stream")
+	b := pipeline.NewBin(streamBinName)
 
 	var mux *gst.Element
 	var err error
@@ -154,17 +158,30 @@ func BuildStreamBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig, o *c
 
 func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Stream, error) {
 	stream.Name = utils.NewGuid("")
-	b := sb.Bin.NewBin(stream.Name)
+	b, err := sb.Bin.NewIsolatedBin(stream.Name)
+	if err != nil {
+		return nil, err
+	}
 
-	queue, err := gstreamer.BuildQueue(fmt.Sprintf("queue_%s", stream.Name), sb.latency, true)
+	queue, queueMonitor, err := b.BuildLeakyQueue(fmt.Sprintf("queue_%s", stream.Name), sb.latency, gstreamer.QueueTag{
+		Point:       gstreamer.LossPointOutput,
+		Output:      sb.Bin.GetName(),
+		Destination: stream.Name,
+	})
 	if err != nil {
 		return nil, errors.ErrGstPipelineError(err)
 	}
 
+	// the proxy pad's chain functions are never released, so they hold these and nothing else of the stream
+	keyframes, failed := &atomic.Uint64{}, &atomic.Bool{}
+
 	ss := &Stream{
-		Conf:       stream,
-		Bin:        b,
-		outputType: sb.OutputType,
+		Conf:         stream,
+		Bin:          b,
+		parent:       sb.Bin,
+		outputType:   sb.OutputType,
+		queueMonitor: queueMonitor,
+		keyframes:    keyframes,
 	}
 
 	var sink *gst.Element
@@ -223,7 +240,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 
 				if uint64(buffer.Duration())-videoFrameDuration < 2 && !buffer.HasFlags(gst.BufferFlagDeltaUnit) {
 					// non-delta video frame
-					ss.keyframes.Inc()
+					keyframes.Inc()
 				}
 
 				links, _ := self.GetInternalLinks()
@@ -255,7 +272,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 		case types.OutputTypeSRT:
 			proxy.SetChainListFunction(func(self *gst.Pad, _ *gst.Object, list *gst.BufferList) gst.FlowReturn {
 				list.Ref()
-				if ss.failed.Load() {
+				if failed.Load() {
 					return gst.FlowOK
 				}
 
@@ -268,7 +285,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 				case gst.FlowEOS:
 					return gst.FlowEOS
 				case gst.FlowError:
-					ss.failed.Store(true)
+					failed.Store(true)
 					return gst.FlowOK
 				default:
 					return gst.FlowOK
@@ -319,10 +336,7 @@ func (s *Stream) Reset(streamErr error) (bool, error) {
 	s.reconnections.Inc()
 	logger.Warnw("resetting stream", streamErr, "url", s.Conf.RedactedUrl)
 
-	if err := s.Bin.SetState(gst.StateNull); err != nil {
-		return false, err
-	}
-	if err := s.Bin.SetState(gst.StatePlaying); err != nil {
+	if err := s.parent.ResetSinkBin(s.Bin.GetName()); err != nil {
 		return false, err
 	}
 
@@ -368,6 +382,11 @@ func (s *Stream) Stats() (*logging.StreamStats, bool) {
 	return streamStats, true
 }
 
+// QueueMonitor returns the monitor of the stream's queue, which stays readable once the stream is gone.
+func (s *Stream) QueueMonitor() *gstreamer.LeakyQueueMonitor {
+	return s.queueMonitor
+}
+
 // StartMonitor begins polling the sink for outbound progress. If OutBytesTotal
 // fails to grow beyond livenessProgressThreshold for livenessIdleTimeout, the
 // monitor posts a synthetic error on the sink element so the existing error
@@ -375,7 +394,7 @@ func (s *Stream) Stats() (*logging.StreamStats, bool) {
 
 func (s *Stream) StartMonitor() {
 	s.monitorStarted.Once(func() {
-		s.lastProgressAt = time.Now()
+		s.lastProgressAt.Store(time.Now())
 		go s.runMonitor()
 	})
 }
@@ -443,9 +462,9 @@ func (s *Stream) applyLiveness(current int64, now time.Time) {
 	last := s.lastOutBytesTotal
 	s.lastOutBytesTotal = current
 
-	switch evaluateLiveness(current, last, s.lastProgressAt, now) {
+	switch evaluateLiveness(current, last, s.lastProgressAt.Load(), now) {
 	case livenessActionRealProgress:
-		s.lastProgressAt = now
+		s.lastProgressAt.Store(now)
 		s.monitorObservedProgress.Store(true)
 		s.reconnections.Store(0)
 		s.disconnectedAt.Store(time.Time{})
@@ -455,6 +474,20 @@ func (s *Stream) applyLiveness(current int64, now time.Time) {
 		logger.Warnw("stream liveness check failed", err, "url", s.Conf.RedactedUrl)
 		s.sink.Error("stream wedged", err)
 	}
+}
+
+// DeliveryStalled reports since when the stream has not been delivering, and why. A stream that has not delivered
+// yet is not stalled.
+func (s *Stream) DeliveryStalled(now time.Time) (time.Time, string) {
+	if t := s.disconnectedAt.Load(); !t.IsZero() {
+		return t, "disconnected"
+	}
+	if s.monitorObservedProgress.Load() {
+		if t := s.lastProgressAt.Load(); now.Sub(t) > silentAfter {
+			return t, "silent"
+		}
+	}
+	return time.Time{}, ""
 }
 
 // sink stats sometimes returns strings instead of uint64

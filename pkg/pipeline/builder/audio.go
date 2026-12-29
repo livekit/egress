@@ -89,7 +89,10 @@ func BuildAudioBin(pipeline *gstreamer.Pipeline, p *config.PipelineConfig) error
 		if p.SourceType == types.SourceTypeSDK && p.VideoEnabled {
 			latency += videoTestSrcDelay
 		}
-		queue, err := gstreamer.BuildQueue(fmt.Sprintf("%s_queue", audioBinName), latency, p.Live)
+		queue, err := b.bin.BuildQueue(fmt.Sprintf("%s_queue", audioBinName), latency, p.Live, gstreamer.QueueTag{
+			Point: gstreamer.LossPointShared,
+			Kind:  audioBinName,
+		})
 		if err != nil {
 			return errors.ErrGstPipelineError(err)
 		}
@@ -628,7 +631,7 @@ func newAACEncoder(bitrateKbps int32) (*gst.Element, error) {
 }
 
 func addAudioConverter(b *gstreamer.Bin, p *config.PipelineConfig, channel livekit.AudioChannel, isLeaky bool) error {
-	audioQueue, err := gstreamer.BuildQueue(fmt.Sprintf("%s_input_queue", audioBinName), p.Latency.PipelineLatency, isLeaky)
+	audioQueue, err := b.BuildQueue(fmt.Sprintf("%s_input_queue", audioBinName), p.Latency.PipelineLatency, isLeaky, trackQueueTag(audioBinName, b))
 	if err != nil {
 		return err
 	}
@@ -829,7 +832,7 @@ func audioFloatFormat(p *config.PipelineConfig, channel livekit.AudioChannel) (r
 }
 
 func (b *AudioBin) addAudioConvertWithPitch(bin *gstreamer.Bin, p *config.PipelineConfig, channel livekit.AudioChannel, isLeaky bool) (*audioPacer, error) {
-	q, err := gstreamer.BuildQueue(fmt.Sprintf("%s_input_queue", audioBinName), p.Latency.PipelineLatency, isLeaky)
+	q, err := bin.BuildQueue(fmt.Sprintf("%s_input_queue", audioBinName), p.Latency.PipelineLatency, isLeaky, trackQueueTag(audioBinName, bin))
 	if err != nil {
 		return nil, err
 	}
