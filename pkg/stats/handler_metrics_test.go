@@ -133,6 +133,8 @@ func TestHandlerCounterPairs_NameExportedCounters(t *testing.T) {
 	m.ProductionStallEnded("track", "file", time.Second)
 	m.DeliveryStallStarted("track", "file")
 	m.DeliveryStallEnded("track", "file", time.Second)
+	m.TrackActivated("track", "audio")
+	m.TrackDeactivated("track", "audio")
 
 	families, err := reg.Gather()
 	require.NoError(t, err)

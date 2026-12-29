@@ -20,6 +20,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -79,6 +80,7 @@ type Controller struct {
 	// internal
 	monitor              *stats.HandlerMonitor
 	watchdog             *watchdog.Watchdog
+	activeTracks         *activeTracks
 	limitTimer           *time.Timer
 	storageMonitorCancel context.CancelFunc
 	lossRecorder         lossRecorder
@@ -188,6 +190,11 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 		},
 	}
 	c.watchdog = watchdog.New(conf.RequestType, monitor, watchdog.Options{Position: c.playheadPosition})
+	c.activeTracks = newActiveTracks(conf.RequestType, monitor)
+	c.callbacks.AddOnTrackAdded(c.activeTracks.added)
+	c.callbacks.AddOnTrackMuted(func(trackID string) { c.activeTracks.setMuted(trackID, true) })
+	c.callbacks.AddOnTrackUnmuted(func(trackID string) { c.activeTracks.setMuted(trackID, false) })
+	c.callbacks.AddOnTrackRemoved(c.activeTracks.removed)
 	c.callbacks.SetOnError(c.OnError)
 	c.callbacks.SetOnEOSSent(c.onEOSSent)
 	if c.copiesInput() {
@@ -268,13 +275,14 @@ func (c *Controller) BuildPipeline() error {
 		}
 	}
 
-	if c.copiesInput() {
-		for _, ts := range c.AudioTracks {
+	for _, ts := range slices.Concat(c.AudioTracks, c.VideoTracks) {
+		c.activeTracks.added(ts)
+		if c.copiesInput() {
 			c.reportTrack(ts)
 		}
-		for _, ts := range c.VideoTracks {
-			c.reportTrack(ts)
-		}
+	}
+	if c.SourceType == types.SourceTypeWeb {
+		c.activeTracks.addCapture(c.AudioEnabled, c.VideoEnabled)
 	}
 
 	for egressType, outputs := range c.Outputs {
@@ -754,6 +762,7 @@ func (c *Controller) Close() {
 
 	c.stopOutputSizeMonitor()
 	c.watchdog.Close()
+	c.activeTracks.close()
 
 	if c.SourceType == types.SourceTypeSDK || !c.eosSent.IsBroken() {
 		// sdk source will use the timestamp of the last packet pushed to the pipeline
