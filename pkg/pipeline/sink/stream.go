@@ -74,7 +74,7 @@ func newStreamSink(p *gstreamer.Pipeline, conf *config.PipelineConfig, o *config
 	})
 
 	o.Streams.Range(func(_, stream any) bool {
-		err = ss.AddStream(stream.(*config.Stream))
+		err = ss.AddStream(stream.(*config.Stream), time.Time{})
 		return err == nil
 	})
 	if err != nil {
@@ -118,7 +118,9 @@ func (s *StreamSink) Start() error {
 	return nil
 }
 
-func (s *StreamSink) AddStream(stream *config.Stream) error {
+// AddStream adds a stream output. requestedAt is when a stream added to a running egress was requested, and zero
+// for a stream of the egress request.
+func (s *StreamSink) AddStream(stream *config.Stream, requestedAt time.Time) error {
 	ss, err := s.bin.BuildStream(stream, s.conf.Framerate)
 	if err != nil {
 		return err
@@ -127,6 +129,8 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 	if s.bin.OutputType == types.OutputTypeRTMP {
 		watch.WatchDelivery(ss.DeliveryStalled)
 	}
+	watch.TrackFirstOutput(watchdog.FirstOutput{RequestedAt: requestedAt})
+	ss.OnFirstOutput(watch.MarkFirstOutput)
 
 	s.mu.Lock()
 	s.streams[stream.Name] = ss
@@ -149,6 +153,7 @@ func (s *StreamSink) AddStream(stream *config.Stream) error {
 
 	if err = s.bin.Bin.AddSinkBin(ss.Bin); err != nil {
 		s.wd.Detach(watch)
+		ss.StopMonitor()
 		return err
 	}
 	return nil

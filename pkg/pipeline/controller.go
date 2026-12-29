@@ -189,7 +189,10 @@ func newController(conf *config.PipelineConfig, ipcServiceClient ipc.EgressServi
 			mixerDropsByPad:            make(map[string]*padDrops),
 		},
 	}
-	c.watchdog = watchdog.New(conf.RequestType, monitor, watchdog.Options{Position: c.playheadPosition})
+	c.watchdog = watchdog.New(conf.RequestType, monitor, watchdog.Options{
+		Position:    c.playheadPosition,
+		RequestedAt: time.Unix(0, conf.RequestedAt),
+	})
 	c.activeTracks = newActiveTracks(conf.RequestType, monitor)
 	c.callbacks.AddOnTrackAdded(c.activeTracks.added)
 	c.callbacks.AddOnTrackMuted(func(trackID string) { c.activeTracks.setMuted(trackID, true) })
@@ -473,6 +476,8 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 	ctx, span := tracer.Start(ctx, "Pipeline.UpdateStream")
 	defer span.End()
 
+	requestedAt := time.Now()
+
 	o := c.GetStreamConfig()
 	if o == nil {
 		return errors.ErrNonStreamingPipeline
@@ -490,7 +495,7 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 			errs.AppendErr(err)
 			continue
 		}
-		c.addStream(stream, &errs)
+		c.addStream(stream, requestedAt, &errs)
 	}
 	for _, d := range req.AddDestinations {
 		stream, err := o.AddDestination(lookupCtx, d, o.OutputType)
@@ -498,7 +503,7 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 			errs.AppendErr(err)
 			continue
 		}
-		c.addStream(stream, &errs)
+		c.addStream(stream, requestedAt, &errs)
 	}
 
 	// remove stream outputs
@@ -518,7 +523,7 @@ func (c *Controller) UpdateStream(ctx context.Context, req *livekit.UpdateStream
 	return errs.ToError()
 }
 
-func (c *Controller) addStream(stream *config.Stream, errs *errors.ErrArray) {
+func (c *Controller) addStream(stream *config.Stream, requestedAt time.Time, errs *errors.ErrArray) {
 	c.UpdateInfo(func(info *livekit.EgressInfo) {
 		info.StreamResults = append(info.StreamResults, stream.StreamInfo)
 		if list := info.GetStream(); list != nil { //nolint:staticcheck // keep deprecated field for older clients
@@ -526,7 +531,7 @@ func (c *Controller) addStream(stream *config.Stream, errs *errors.ErrArray) {
 		}
 	})
 
-	if err := c.getStreamSink().AddStream(stream); err != nil {
+	if err := c.getStreamSink().AddStream(stream, requestedAt); err != nil {
 		c.UpdateInfo(func(_ *livekit.EgressInfo) {
 			stream.StreamInfo.Status = livekit.StreamInfo_FAILED
 			stream.StreamInfo.Error = err.Error()

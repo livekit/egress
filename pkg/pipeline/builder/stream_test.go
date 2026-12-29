@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 )
 
 func TestEvaluateLiveness(t *testing.T) {
@@ -284,5 +285,46 @@ func TestDeliveryStalled(t *testing.T) {
 
 		s.applyLiveness(60_000, at(25))
 		requireDelivering(t, s, at(26))
+	})
+}
+
+// An SRT stream's first output is the first poll that finds bytes sent. A stream that stops first has none.
+func TestPollFirstBytes(t *testing.T) {
+	t.Run("bytes sent", func(t *testing.T) {
+		var polls atomic.Int32
+		sent := func() uint64 {
+			if polls.Inc() < 3 {
+				return 0
+			}
+			return 1316
+		}
+		fired := make(chan struct{})
+		go pollFirstBytes(time.Millisecond, make(chan struct{}), sent, func() { close(fired) })
+
+		select {
+		case <-fired:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no first output")
+		}
+		require.EqualValues(t, 3, polls.Load())
+	})
+
+	t.Run("stopped before any byte is sent", func(t *testing.T) {
+		var polls atomic.Int32
+		stop, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			pollFirstBytes(time.Millisecond, stop, func() uint64 { polls.Inc(); return 0 }, func() {
+				t.Error("a stream that sent nothing has a first output")
+			})
+		}()
+
+		require.Eventually(t, func() bool { return polls.Load() > 2 }, 5*time.Second, time.Millisecond)
+		close(stop)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the poll did not stop")
+		}
 	})
 }

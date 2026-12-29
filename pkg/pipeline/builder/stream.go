@@ -16,6 +16,7 @@ package builder
 
 import (
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/frostbyte73/core"
@@ -51,6 +52,9 @@ const (
 
 	// silentAfter is how long a stream that has delivered may write nothing before it is delivery-stalled
 	silentAfter = 10 * time.Second
+
+	// firstBytesPollInterval is how often an SRT stream that has sent nothing is asked for its sent bytes
+	firstBytesPollInterval = 500 * time.Millisecond
 )
 
 type StreamBin struct {
@@ -69,6 +73,7 @@ type Stream struct {
 	queueMonitor   *gstreamer.LeakyQueueMonitor
 	sink           *gst.Element
 	keyframes      *atomic.Uint64
+	firstMedia     *core.Fuse
 	reconnections  atomic.Int32
 	disconnectedAt atomic.Time
 
@@ -173,7 +178,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 	}
 
 	// the proxy pad's chain functions are never released, so they hold these and nothing else of the stream
-	keyframes, failed := &atomic.Uint64{}, &atomic.Bool{}
+	keyframes, failed, firstMedia := &atomic.Uint64{}, &atomic.Bool{}, &core.Fuse{}
 
 	ss := &Stream{
 		Conf:         stream,
@@ -182,6 +187,7 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 		outputType:   sb.OutputType,
 		queueMonitor: queueMonitor,
 		keyframes:    keyframes,
+		firstMedia:   firstMedia,
 	}
 
 	var sink *gst.Element
@@ -242,16 +248,21 @@ func (sb *StreamBin) BuildStream(stream *config.Stream, framerate int32) (*Strea
 					// non-delta video frame
 					keyframes.Inc()
 				}
+				awaited := !firstMedia.IsBroken() && !buffer.HasFlags(gst.BufferFlagHeader)
 
 				links, _ := self.GetInternalLinks()
-				switch {
-				case len(links) != 1:
+				if len(links) != 1 {
 					return gst.FlowNotLinked
-				case links[0].Push(buffer) == gst.FlowEOS:
-					return gst.FlowEOS
-				default:
-					return gst.FlowOK
 				}
+				flow := links[0].Push(buffer)
+				if awaited && flow == gst.FlowOK {
+					// rtmp2sink takes media only once the peer has accepted the publish
+					firstMedia.Break()
+				}
+				if flow == gst.FlowEOS {
+					return gst.FlowEOS
+				}
+				return gst.FlowOK
 			})
 
 			// flvmux pushes its codec data and end-of-stream tags as buffer lists
@@ -380,6 +391,61 @@ func (s *Stream) Stats() (*logging.StreamStats, bool) {
 	}
 
 	return streamStats, true
+}
+
+// OnFirstOutput has f run once, when the destination first takes media: an RTMP sink accepting a media buffer on a
+// publishing connection, or an SRT sink reporting bytes sent. It does not run once the stream's monitor is stopped.
+func (s *Stream) OnFirstOutput(f func()) {
+	switch s.outputType {
+	case types.OutputTypeRTMP:
+		go func() {
+			select {
+			case <-s.firstMedia.Watch():
+				f()
+			case <-s.monitorStop.Watch():
+			}
+		}()
+	case types.OutputTypeSRT:
+		go pollFirstBytes(firstBytesPollInterval, s.monitorStop.Watch(), s.srtBytesSent, f)
+	}
+}
+
+// pollFirstBytes calls f once sent reports bytes, and gives up when stop closes.
+func pollFirstBytes(interval time.Duration, stop <-chan struct{}, sent func() uint64, f func()) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			if sent() > 0 {
+				f()
+				return
+			}
+		}
+	}
+}
+
+// srtBytesSent is the buffer content srtsink has sent; SRT control traffic is not counted in it.
+func (s *Stream) srtBytesSent() uint64 {
+	stats, err := s.sink.GetProperty("stats")
+	if err != nil {
+		return 0
+	}
+	structure, ok := stats.(*gst.Structure)
+	if !ok || structure == nil {
+		return 0
+	}
+	value, err := structure.GetValue(srtBytesSent)
+	// the value is read from memory that structure owns
+	runtime.KeepAlive(structure)
+	if err != nil {
+		return 0
+	}
+	sent, _ := value.(uint64)
+	return sent
 }
 
 // QueueMonitor returns the monitor of the stream's queue, which stays readable once the stream is gone.

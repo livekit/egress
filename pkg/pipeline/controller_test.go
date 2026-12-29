@@ -17,12 +17,14 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/go-gst/go-gst/gst"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
@@ -35,6 +37,7 @@ import (
 	"github.com/livekit/egress/pkg/pipeline/source"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
+	rtmp "github.com/livekit/go-rtmp"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/rpc"
 )
@@ -265,6 +268,124 @@ func TestStreamFailureKeepsOtherOutputs(t *testing.T) {
 	}
 }
 
+// A stream of the request has its first output measured from the request, and a stream added by an update from
+// that update.
+func TestFirstOutputIsMeasuredFromTheStreamsOwnRequest(t *testing.T) {
+	const requestAge = time.Hour
+
+	for _, test := range []struct {
+		protocol    livekit.StreamProtocol
+		destination func(*testing.T) string
+	}{
+		{livekit.StreamProtocol_RTMP, rtmpDestination},
+		{livekit.StreamProtocol_SRT, srtDestination},
+	} {
+		t.Run(test.protocol.String(), func(t *testing.T) {
+			conf, err := config.NewPipelineConfig(
+				fmt.Sprintf("tmp_dir: %s\ntemplate_base: http://localhost", t.TempDir()),
+				&rpc.StartEgressRequest{
+					EgressId:    "EG_firstOutputTest",
+					RequestedAt: time.Now().Add(-requestAge).UnixNano(),
+					Token:       "token",
+					WsUrl:       "wss://test",
+					Request: &rpc.StartEgressRequest_RoomComposite{
+						RoomComposite: &livekit.RoomCompositeEgressRequest{
+							RoomName:  "controller-test",
+							AudioOnly: true,
+							StreamOutputs: []*livekit.StreamOutput{{
+								Protocol: test.protocol,
+								Urls:     []string{test.destination(t)},
+							}},
+						},
+					},
+				},
+			)
+			require.NoError(t, err)
+
+			countBefore, sumBefore := readTimeToFirstOutput(t, "stream")
+			timeoutsBefore := destinationCounter(t, "livekit_egress_first_output_timeout_total", "stream")
+
+			src := &staticSource{startedAt: time.Now().UnixNano()}
+			c, err := NewWithSource(context.Background(), conf, nopIPCClient{}, func(*gstreamer.Callbacks) (source.Source, error) {
+				return src, nil
+			})
+			require.NoError(t, err)
+
+			infoCh := make(chan *livekit.EgressInfo, 1)
+			go func() { infoCh <- c.Run(context.Background()) }()
+
+			// requireFirstOutputs waits for count first outputs of this egress and returns the seconds they add up to
+			requireFirstOutputs := func(count uint64) float64 {
+				t.Helper()
+				var sum float64
+				require.Eventually(t, func() bool {
+					var observed uint64
+					observed, sum = readTimeToFirstOutput(t, "stream")
+					return observed == countBefore+count
+				}, 20*time.Second, 10*time.Millisecond)
+				return sum - sumBefore
+			}
+
+			requested := requireFirstOutputs(1)
+			require.GreaterOrEqual(t, requested, requestAge.Seconds())
+
+			require.NoError(t, c.UpdateStream(context.Background(), &livekit.UpdateStreamRequest{
+				AddOutputUrls: []string{test.destination(t)},
+			}))
+			added := requireFirstOutputs(2) - requested
+			require.Less(t, added, time.Minute.Seconds())
+
+			c.SendEOS(context.Background(), "test end")
+			select {
+			case info := <-infoCh:
+				require.Equal(t, livekit.EgressStatus_EGRESS_COMPLETE, info.Status, info.Error)
+			case <-time.After(10 * time.Second):
+				t.Fatal("Run did not return")
+			}
+			require.Equal(t, timeoutsBefore, destinationCounter(t, "livekit_egress_first_output_timeout_total", "stream"))
+		})
+	}
+}
+
+// drainingRTMPHandler accepts every publish and reads the media it is sent.
+type drainingRTMPHandler struct {
+	rtmp.DefaultHandler
+}
+
+func (drainingRTMPHandler) OnAudio(_ uint32, payload io.Reader) error {
+	_, err := io.Copy(io.Discard, payload)
+	return err
+}
+
+// rtmpDestination returns the URL of a local RTMP server that accepts every publish.
+func rtmpDestination(t *testing.T) string {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := rtmp.NewServer(&rtmp.ServerConfig{
+		OnConnect: func(conn net.Conn) (io.ReadWriteCloser, *rtmp.ConnConfig) {
+			return conn, &rtmp.ConnConfig{Handler: &drainingRTMPHandler{}}
+		},
+	})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return fmt.Sprintf("rtmp://%s/live/key", listener.Addr())
+}
+
+// srtDestination returns the URL of a local SRT listener that reads what it is sent.
+func srtDestination(t *testing.T) string {
+	t.Helper()
+
+	gst.Init(nil)
+	addr := closedAddr(t, "udp")
+	listener, err := gst.NewPipelineFromString(fmt.Sprintf("srtsrc uri=srt://%s?mode=listener ! fakesink", addr))
+	require.NoError(t, err)
+	require.NoError(t, listener.SetState(gst.StatePlaying))
+	t.Cleanup(func() { _ = listener.SetState(gst.StateNull) })
+	return "srt://" + addr
+}
+
 // closedAddr returns a local address that nothing listens on.
 func closedAddr(t *testing.T, network string) string {
 	t.Helper()
@@ -296,6 +417,31 @@ func readTimeToActive(t *testing.T) (uint64, float64) {
 		for _, m := range f.Metric {
 			count += m.Histogram.GetSampleCount()
 			sum += m.Histogram.GetSampleSum()
+		}
+	}
+	return count, sum
+}
+
+// readTimeToFirstOutput sums the time-to-first-output histogram's sample count and sum over every series of one
+// output kind in the default registry.
+func readTimeToFirstOutput(t *testing.T, outputKind string) (uint64, float64) {
+	t.Helper()
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var count uint64
+	var sum float64
+	for _, f := range families {
+		if f.GetName() != "livekit_egress_time_to_first_output_seconds" {
+			continue
+		}
+		for _, m := range f.Metric {
+			for _, l := range m.Label {
+				if l.GetName() == "output_kind" && l.GetValue() == outputKind {
+					count += m.Histogram.GetSampleCount()
+					sum += m.Histogram.GetSampleSum()
+				}
+			}
 		}
 	}
 	return count, sum
