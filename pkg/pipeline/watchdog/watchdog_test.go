@@ -33,6 +33,9 @@ type recording struct {
 	deliveryStarted, deliveryEnded int
 	deliveryDurations              []time.Duration
 	downtime                       time.Duration
+
+	firstOutputs        []time.Duration
+	firstOutputTimeouts int
 }
 
 func (r *recording) DestinationAttached(string, string) {
@@ -77,6 +80,24 @@ func (r *recording) DeliveryDowntime(_, _ string, d time.Duration) {
 	r.mu.Lock()
 	r.downtime += d
 	r.mu.Unlock()
+}
+
+func (r *recording) ObserveTimeToFirstOutput(_, _ string, d time.Duration) {
+	r.mu.Lock()
+	r.firstOutputs = append(r.firstOutputs, d)
+	r.mu.Unlock()
+}
+
+func (r *recording) IncFirstOutputTimeouts(string, string) {
+	r.mu.Lock()
+	r.firstOutputTimeouts++
+	r.mu.Unlock()
+}
+
+func (r *recording) firstOutput() (observed []time.Duration, timeouts int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.firstOutputs), r.firstOutputTimeouts
 }
 
 func (r *recording) counts() (attached, detached, started, ended int) {

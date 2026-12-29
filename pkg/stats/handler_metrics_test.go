@@ -229,6 +229,54 @@ func TestHandlerMonitor_ExportsDroppedMedia(t *testing.T) {
 	require.Equal(t, map[string]float64{"video/track_queue/": 2.5, "muxed/output/stream": 4}, byPoint)
 }
 
+// The first output histogram and the timeout counter carry type and output_kind. Every kind shares one bucket
+// layout, which resolves a stream's sub-second start and a segment output's first upload alike.
+func TestHandlerMonitor_ExportsFirstOutput(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := newHandlerMonitor("node", "cluster", reg)
+
+	m.ObserveTimeToFirstOutput("room_composite", "stream", 800*time.Millisecond)
+	m.ObserveTimeToFirstOutput("room_composite", "segments", 9*time.Second)
+	m.IncFirstOutputTimeouts("room_composite", "stream")
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	byName := map[string]*dto.MetricFamily{}
+	for _, f := range FilterHandlerFamilies(families) {
+		byName[f.GetName()] = f
+	}
+	labels := func(kind string) map[string]string {
+		return map[string]string{"node_id": "node", "cluster_id": "cluster", "type": "room_composite", "output_kind": kind}
+	}
+
+	hist, ok := byName["livekit_egress_time_to_first_output_seconds"]
+	require.True(t, ok)
+	require.Len(t, hist.Metric, 2)
+	// the bucket an observation first falls in, by output kind
+	firstBucket := map[string]float64{}
+	for _, metric := range hist.Metric {
+		kind := labelMap(metric)["output_kind"]
+		require.Equal(t, labels(kind), labelMap(metric))
+		require.Equal(t, uint64(1), metric.Histogram.GetSampleCount())
+
+		var bounds []float64
+		for _, bucket := range metric.Histogram.Bucket {
+			bounds = append(bounds, bucket.GetUpperBound())
+			if _, found := firstBucket[kind]; !found && bucket.GetCumulativeCount() == 1 {
+				firstBucket[kind] = bucket.GetUpperBound()
+			}
+		}
+		require.Equal(t, []float64{0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60}, bounds)
+	}
+	require.Equal(t, map[string]float64{"stream": 1, "segments": 10}, firstBucket)
+
+	timeouts, ok := byName["livekit_egress_first_output_timeout_total"]
+	require.True(t, ok)
+	require.Len(t, timeouts.Metric, 1)
+	require.Equal(t, 1.0, timeouts.Metric[0].Counter.GetValue())
+	require.Equal(t, labels("stream"), labelMap(timeouts.Metric[0]))
+}
+
 func TestNewHandlerMonitor_ReusesExistingCollectors(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m1 := newHandlerMonitor("node", "cluster", reg)
