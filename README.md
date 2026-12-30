@@ -156,6 +156,10 @@ storage:
     region: Ali OSS region
     endpoint: (optional) custom endpoint
     bucket: bucket to upload files to
+  # (optional) encrypt every file with age public keys before it is uploaded. Off by default. See "Encrypting recordings".
+  encryption:
+    enabled: true
+    recipients: [age1...]
 
 # backup upload config, used when an upload to the primary storage fails. Same fields as storage.
 # after the first failed upload, the remaining files for that output go to backup storage.
@@ -191,6 +195,13 @@ The config file can be added to a mounted volume with its location passed in the
 >
 > The remaining `rpc.PSRPCConfig` keys (`max_attempts`, `timeout`, `backoff`, `buffer_size`) are accepted
 > under `psrpc:` for config parity with livekit-server, but egress does not read them.
+
+### Encrypting recordings
+
+With `storage.encryption.enabled`, every uploaded file is encrypted with [age](https://age-encryption.org) just before upload and stored as `<name>.age`. Egress only holds the public keys in `recipients`, so it can encrypt but never decrypt. Decrypt with `age --decrypt -i key.txt rec.mp4.age`.
+
+* If encryption fails, the upload fails; plaintext is never uploaded instead. Invalid or empty `recipients` stop egress from starting.
+* Temp files are not encrypted; use tmpfs or an encrypted volume. HLS playlists still name segments without `.age`.
 
 ### Filenames
 

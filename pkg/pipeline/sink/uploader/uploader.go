@@ -24,6 +24,7 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/livekit/egress/pkg/config"
+	"github.com/livekit/egress/pkg/encryption"
 	"github.com/livekit/egress/pkg/errors"
 	"github.com/livekit/egress/pkg/stats"
 	"github.com/livekit/egress/pkg/types"
@@ -44,6 +45,7 @@ type Uploader struct {
 	conf            *config.PipelineConfig
 	monitor         *stats.HandlerMonitor
 	storageObserver config.StorageObserver
+	encryptor       *encryption.Encryptor // nil unless storage.encryption is enabled
 }
 
 // DisableUploads makes subsequent Upload calls no-ops.
@@ -69,6 +71,19 @@ func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, s
 		conf:            conf,
 		monitor:         monitor,
 		storageObserver: storageObserver,
+	}
+
+	// Encryption is per file, not per store, so primary and backup receive the same ciphertext.
+	// Either one asking for encryption turns it on, so a backup can never receive plaintext.
+	for _, c := range []*config.StorageConfig{primary, backup} {
+		if c != nil && c.Encryption != nil && c.Encryption.Enabled {
+			e, err := encryption.New(c.Encryption.Recipients)
+			if err != nil {
+				return nil, errors.ErrEncryptionFailed(err)
+			}
+			u.encryptor = e
+			break
+		}
 	}
 
 	if backup != nil {
@@ -152,10 +167,22 @@ func (u *Uploader) UploadWithDestination(
 		return "", 0, false, nil
 	}
 
+	// Fail closed: if encryption was requested, nothing is uploaded unless it succeeded.
+	uploadPath, uploadKey, contentType := localFilepath, storageFilepath, string(outputType)
+	if u.encryptor != nil {
+		encrypted, err := u.encryptor.EncryptFile(localFilepath)
+		if err != nil {
+			logger.Warnw("could not encrypt file", err, "storageFilepath", storageFilepath)
+			return "", 0, false, errors.ErrEncryptionFailed(err)
+		}
+		defer os.Remove(encrypted)
+		uploadPath, uploadKey, contentType = encrypted, storageFilepath+encryption.Suffix, encryption.ContentType
+	}
+
 	var primaryErr error
 	if !u.primaryFailed.Load() {
 		start := time.Now()
-		location, size, err := u.upload(localFilepath, storageFilepath, outputType, true)
+		location, size, err := u.upload(uploadPath, uploadKey, contentType, true)
 		elapsed := time.Since(start)
 		if err == nil {
 			if u.monitor != nil {
@@ -175,13 +202,13 @@ func (u *Uploader) UploadWithDestination(
 			logger.Warnw("primary upload failed, switching to backup storage", err,
 				"storage", u.primary.name,
 				"outputType", outputType,
-				"storageFilepath", storageFilepath,
+				"storageFilepath", uploadKey,
 			)
 		}
 	}
 
 	if u.backup != nil {
-		location, size, backupErr := u.upload(localFilepath, storageFilepath, outputType, false)
+		location, size, backupErr := u.upload(uploadPath, uploadKey, contentType, false)
 		if backupErr == nil {
 			if u.conf != nil {
 				u.conf.UpdateInfo(func(info *livekit.EgressInfo) { info.SetBackupUsed() })
@@ -232,7 +259,7 @@ func failureCode(conf *config.StorageConfig) psrpc.ErrorCode {
 	return psrpc.Unavailable
 }
 
-func (u *Uploader) upload(localFilepath string, storageFilepath string, outputType types.OutputType, primary bool) (location string, size int64, err error) {
+func (u *Uploader) upload(localFilepath string, storageFilepath string, contentType string, primary bool) (location string, size int64, err error) {
 	var s *store
 	if primary {
 		s = u.primary
@@ -247,7 +274,7 @@ func (u *Uploader) upload(localFilepath string, storageFilepath string, outputTy
 	}
 	storageFilepath = key
 
-	location, size, err = s.UploadFile(context.Background(), storageFilepath, localFilepath, storage.PutOptions{ContentType: string(outputType)})
+	location, size, err = s.UploadFile(context.Background(), storageFilepath, localFilepath, storage.PutOptions{ContentType: contentType})
 	if err != nil {
 		// The SDK's error is logged; the egress reports a summary of it.
 		logger.Warnw("upload failed", err, "storage", s.name, "storageFilepath", storageFilepath)

@@ -114,6 +114,12 @@ func NewServiceConfig(confString string) (*ServiceConfig, error) {
 		}
 	}
 
+	for _, sc := range []*StorageConfig{conf.StorageConfig, conf.BackupConfig} {
+		if err := sc.ValidateEncryption(); err != nil {
+			return nil, err
+		}
+	}
+
 	// always create a new node ID
 	conf.NodeID = utils.NewGuid("NE_")
 	conf.InitDefaults()
