@@ -136,8 +136,9 @@ func (m *LeakyQueueMonitor) itemIn(t gst.ClockTime) {
 	defer m.mu.Unlock()
 
 	m.stats.In++
-	m.pending = append(m.pending, t)
+	// the queue leaks for what it holds before it takes an item, so the item's own time ages nothing
 	m.dropLocked(m.agedLocked())
+	m.pending = append(m.pending, t)
 
 	m.discardLocked(len(m.pending) - maxPendingItems)
 }
@@ -159,8 +160,11 @@ func (m *LeakyQueueMonitor) itemOut(t gst.ClockTime) {
 
 // agedLocked counts the oldest pending items that are too far behind the newest for the queue to still hold them.
 func (m *LeakyQueueMonitor) agedLocked() int {
+	if m.maxTime == 0 || len(m.pending) == 0 {
+		return 0
+	}
 	newest := m.pending[len(m.pending)-1]
-	if m.maxTime == 0 || newest == gst.ClockTimeNone {
+	if newest == gst.ClockTimeNone {
 		return 0
 	}
 

@@ -68,8 +68,8 @@ func TestLeakyQueueMonitorCountsLeaksOfStalledQueue(t *testing.T) {
 	const bufferCount = 30
 	release := stallSink(t, pipeline, queue, src, bufferCount)
 
-	// the first buffer is out, and the rest count once they are more than twice the queue's time behind the newest
-	const aged = bufferCount - 1 - 2*int(maxTime/testBufferDuration) - 1
+	// the first buffer is out, and the rest count once they are more than twice the queue's time behind the last but one
+	const aged = bufferCount - 1 - 2*int(maxTime/testBufferDuration) - 2
 	stalled := monitor.Snapshot()
 	require.Equal(t, uint64(bufferCount), stalled.In)
 	require.Equal(t, uint64(1), stalled.Out)
@@ -83,6 +83,26 @@ func TestLeakyQueueMonitorCountsLeaksOfStalledQueue(t *testing.T) {
 	stats := monitor.Snapshot()
 	require.Equal(t, stats.In-stats.Out, stats.Dropped)
 	require.Equal(t, time.Duration(stats.Dropped)*testBufferDuration, stats.DroppedDuration)
+}
+
+// A jump in timestamps does not age the item ahead of it: the queue still holds that item, and pushes it.
+func TestLeakyQueueMonitorKeepsItemAheadOfTimestampGap(t *testing.T) {
+	const maxTime = 5 * testBufferDuration
+	pipeline, queue, src := newLeakyQueuePipeline(t, fmt.Sprintf("max-size-buffers=0 max-size-bytes=0 max-size-time=%d", maxTime.Nanoseconds()))
+	monitor := NewLeakyQueueMonitor("q", queue)
+
+	// the second buffer waits in the queue behind the first, which the sink holds
+	release := stallSink(t, pipeline, queue, src, 2)
+
+	const gap = 100 * maxTime
+	require.Equal(t, gst.FlowOK, src.PushBuffer(newTestBuffer(1+int(gap/testBufferDuration))))
+	require.Eventually(t, func() bool { return monitor.Snapshot().In == 3 }, time.Second, time.Millisecond)
+
+	release()
+	require.Equal(t, gst.FlowOK, src.EndStream())
+	waitForLeakyQueueStats(t, pipeline.GetPipelineBus())
+
+	require.Equal(t, QueueStats{In: 3, Out: 3}, monitor.Snapshot())
 }
 
 // A buffer list is one item on both sides of the queue.
