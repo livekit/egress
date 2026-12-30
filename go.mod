@@ -9,12 +9,12 @@ replace github.com/pion/webrtc/v4 => github.com/livekit/webrtc-pion/v4 v4.2.29-w
 
 replace github.com/pion/ice/v4 => github.com/livekit/ice/v4 v4.4.8-warp.5
 
-go 1.26.9
+go 1.27.0
 
 tool github.com/maxbrunsfeld/counterfeiter/v6
 
 require (
-	github.com/Shopify/toxiproxy/v2 v2.12.0
+	github.com/Shopify/toxiproxy/v2 v2.13.0
 	github.com/aws/smithy-go v1.30.0
 	github.com/chromedp/cdproto v0.161.7
 	github.com/chromedp/chromedp v0.24.8
