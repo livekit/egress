@@ -286,8 +286,8 @@ github.com/livekit/media-sdk v0.1.2 h1:KySPM/qLQL37oX7aRGUVUhGUElPM08PCkPuEXwGVb
 github.com/livekit/media-sdk v0.1.2/go.mod h1:qIGzdhzNvz19C4WujndIMmr9KwFe+8CtEXcHu4dL/9M=
 github.com/livekit/mediatransportutil v0.0.0-20261116220501-6af81419a977 h1:Pe6Hmo7ZWuTiCNHuRqc/7DDRn4MQjNBO6EcQcmaeRhA=
 github.com/livekit/mediatransportutil v0.0.0-20261116220501-6af81419a977/go.mod h1:/T+BvdqiQN7mYJJk5EFFqbdbe7yBAvR8Ilx5kMVzT4M=
-github.com/livekit/protocol v1.56.1-0.20261224155302-3c4ab22c098c h1:fb/SJUfesXsnqIVCJctysyQwOgavqi9Qsmw4il9AhlU=
-github.com/livekit/protocol v1.56.1-0.20261224155302-3c4ab22c098c/go.mod h1:ECaMnMnvv3DbXPvgn6177D6InL8JqRbz9Fnvu1Femns=
+github.com/livekit/protocol v1.56.1-0.20261230183653-afab3c666fc9 h1:1co2xkT3fG3RCZlLQ6kYNVYc/lkHDS9Nm0sE33Ai9+M=
+github.com/livekit/protocol v1.56.1-0.20261230183653-afab3c666fc9/go.mod h1:ECaMnMnvv3DbXPvgn6177D6InL8JqRbz9Fnvu1Femns=
 github.com/livekit/psrpc v0.8.3-0.20261130174834-3a5e18b97e27 h1:JDsL8A5q91ORa2ooSAhkjUtvB6mRbQnAWB6XS/qGI9o=
 github.com/livekit/psrpc v0.8.3-0.20261130174834-3a5e18b97e27/go.mod h1:Eh8f060LOzgeLY9BUSZ2Rb59gUpIlldfgv5Dlextiio=
 github.com/livekit/server-sdk-go/v2 v2.20.1-0.20261223124011-8587e744f939 h1:xiem3UOOKjkxelVl63ksC60oFpT6Eib7C6YaNaYDBd8=
