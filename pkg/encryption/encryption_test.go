@@ -55,6 +55,7 @@ func TestEncryptFileRoundTrip(t *testing.T) {
 	dst, err := e.EncryptFile(src)
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(dst, Suffix))
+	require.True(t, src != dst)
 	require.Equal(t, dir, filepath.Dir(dst))
 
 	info, err := os.Stat(dst)
@@ -101,4 +102,14 @@ func TestEncryptFileMissingSourceLeavesNothing(t *testing.T) {
 	require.Error(t, err)
 	entries, _ := os.ReadDir(dir)
 	require.Empty(t, entries)
+}
+
+func TestEncryptFileLongName(t *testing.T) {
+	id, _ := age.GenerateX25519Identity()
+	e, _ := New([]string{id.Recipient().String()})
+	src := filepath.Join(t.TempDir(), strings.Repeat("a", 250)+".mp4")
+	require.NoError(t, os.WriteFile(src, []byte("x"), 0o644))
+	dst, err := e.EncryptFile(src)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(dst))
 }

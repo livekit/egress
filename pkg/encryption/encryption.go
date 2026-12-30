@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package encryption encrypts finished recordings with age (https://age-encryption.org) before upload.
-// Only public keys are configured, so egress can encrypt but never decrypt.
+// Package encryption encrypts finished files with age (https://age-encryption.org) before they are uploaded.
+// We only ever get public keys, so egress can lock files but never unlock them.
 package encryption
 
 import (
@@ -27,9 +27,9 @@ import (
 )
 
 const (
-	// Suffix is appended to the storage path of encrypted files.
+	// Suffix is only for the temp file; the uploaded object keeps its name.
 	Suffix = ".age"
-	// ContentType replaces the media type of encrypted files.
+	// ContentType is used instead of the real media type, since the bytes are ciphertext.
 	ContentType = "application/octet-stream"
 )
 
@@ -37,7 +37,7 @@ type Encryptor struct {
 	recipients []age.Recipient
 }
 
-// New returns an Encryptor for the given age X25519 recipients (age1...).
+// New builds an Encryptor from age public keys (age1...).
 func New(recipients []string) (*Encryptor, error) {
 	if len(recipients) == 0 {
 		return nil, errors.New("at least one recipient is required")
@@ -53,8 +53,8 @@ func New(recipients []string) (*Encryptor, error) {
 	return e, nil
 }
 
-// EncryptFile streams src through age into a new file next to it and returns that file's path.
-// The caller removes it. On error nothing is left behind.
+// EncryptFile writes an encrypted copy of src next to it and returns the path. The caller deletes it.
+// If anything fails, the copy is removed.
 func (e *Encryptor) EncryptFile(src string) (dst string, err error) {
 	in, err := os.Open(src)
 	if err != nil {
@@ -62,7 +62,7 @@ func (e *Encryptor) EncryptFile(src string) (dst string, err error) {
 	}
 	defer in.Close()
 
-	out, err := os.CreateTemp(filepath.Dir(src), filepath.Base(src)+".*"+Suffix)
+	out, err := os.CreateTemp(filepath.Dir(src), "egress-*"+Suffix) // not based on src, its name could already be close to the limit
 	if err != nil {
 		return "", err
 	}

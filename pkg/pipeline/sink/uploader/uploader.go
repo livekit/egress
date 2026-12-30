@@ -45,7 +45,7 @@ type Uploader struct {
 	conf            *config.PipelineConfig
 	monitor         *stats.HandlerMonitor
 	storageObserver config.StorageObserver
-	encryptor       *encryption.Encryptor // nil unless storage.encryption is enabled
+	encryptor       *encryption.Encryptor // nil when encryption is off
 }
 
 // DisableUploads makes subsequent Upload calls no-ops.
@@ -73,17 +73,20 @@ func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, s
 		storageObserver: storageObserver,
 	}
 
-	// Encryption is per file, not per store, so primary and backup receive the same ciphertext.
-	// Either one asking for encryption turns it on, so a backup can never receive plaintext.
+	// The file is encrypted once and the same bytes go to primary and backup, so use the keys from both
+	// configs. That way whoever holds either key can read it, and backup never gets plaintext.
+	var recipients []string
 	for _, c := range []*config.StorageConfig{primary, backup} {
 		if c != nil && c.Encryption != nil && c.Encryption.Enabled {
-			e, err := encryption.New(c.Encryption.Recipients)
-			if err != nil {
-				return nil, errors.ErrEncryptionFailed(err)
-			}
-			u.encryptor = e
-			break
+			recipients = append(recipients, c.Encryption.Recipients...)
 		}
+	}
+	if len(recipients) > 0 {
+		e, err := encryption.New(recipients)
+		if err != nil {
+			return nil, errors.ErrEncryptionFailed(err)
+		}
+		u.encryptor = e
 	}
 
 	if backup != nil {
@@ -167,8 +170,9 @@ func (u *Uploader) UploadWithDestination(
 		return "", 0, false, nil
 	}
 
-	// Fail closed: if encryption was requested, nothing is uploaded unless it succeeded.
-	uploadPath, uploadKey, contentType := localFilepath, storageFilepath, string(outputType)
+	// if encryption fails we stop here, plaintext must never be uploaded instead
+	// keep the object name as is, filenames in the results, manifests and playlists point at it
+	uploadPath, contentType := localFilepath, string(outputType)
 	if u.encryptor != nil {
 		encrypted, err := u.encryptor.EncryptFile(localFilepath)
 		if err != nil {
@@ -176,13 +180,13 @@ func (u *Uploader) UploadWithDestination(
 			return "", 0, false, errors.ErrEncryptionFailed(err)
 		}
 		defer os.Remove(encrypted)
-		uploadPath, uploadKey, contentType = encrypted, storageFilepath+encryption.Suffix, encryption.ContentType
+		uploadPath, contentType = encrypted, encryption.ContentType
 	}
 
 	var primaryErr error
 	if !u.primaryFailed.Load() {
 		start := time.Now()
-		location, size, err := u.upload(uploadPath, uploadKey, contentType, true)
+		location, size, err := u.upload(uploadPath, storageFilepath, contentType, true)
 		elapsed := time.Since(start)
 		if err == nil {
 			if u.monitor != nil {
@@ -202,13 +206,13 @@ func (u *Uploader) UploadWithDestination(
 			logger.Warnw("primary upload failed, switching to backup storage", err,
 				"storage", u.primary.name,
 				"outputType", outputType,
-				"storageFilepath", uploadKey,
+				"storageFilepath", storageFilepath,
 			)
 		}
 	}
 
 	if u.backup != nil {
-		location, size, backupErr := u.upload(uploadPath, uploadKey, contentType, false)
+		location, size, backupErr := u.upload(uploadPath, storageFilepath, contentType, false)
 		if backupErr == nil {
 			if u.conf != nil {
 				u.conf.UpdateInfo(func(info *livekit.EgressInfo) { info.SetBackupUsed() })

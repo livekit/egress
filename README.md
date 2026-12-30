@@ -156,7 +156,7 @@ storage:
     region: Ali OSS region
     endpoint: (optional) custom endpoint
     bucket: bucket to upload files to
-  # (optional) encrypt every file with age public keys before it is uploaded. Off by default. See "Encrypting recordings".
+  # (optional) encrypt files with age before upload, see "Encrypting recordings"
   encryption:
     enabled: true
     recipients: [age1...]
@@ -198,10 +198,9 @@ The config file can be added to a mounted volume with its location passed in the
 
 ### Encrypting recordings
 
-With `storage.encryption.enabled`, every uploaded file is encrypted with [age](https://age-encryption.org) just before upload and stored as `<name>.age`. Egress only holds the public keys in `recipients`, so it can encrypt but never decrypt. Decrypt with `age --decrypt -i key.txt rec.mp4.age`.
+Set `storage.encryption.enabled` and every file is encrypted with [age](https://age-encryption.org) right before it is uploaded. Egress only has the public keys from `recipients`, so it can't decrypt anything. Keep the private key wherever you read the recordings, and decrypt with `age -d -i key.txt -o out.mp4 rec.mp4`.
 
-* If encryption fails, the upload fails; plaintext is never uploaded instead. Invalid or empty `recipients` stop egress from starting.
-* Temp files are not encrypted; use tmpfs or an encrypted volume. HLS playlists still name segments without `.age`.
+The object keeps its name but holds ciphertext, so it is uploaded as `application/octet-stream` and the reported size is the encrypted size. If encryption fails the upload fails, it never falls back to plaintext, and a bad or empty `recipients` list stops egress from starting. Files in the temp dir are not encrypted, so put it on tmpfs or an encrypted volume.
 
 ### Filenames
 

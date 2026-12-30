@@ -60,17 +60,16 @@ func TestUploadEncrypted(t *testing.T) {
 	_, size, err := u.Upload("rec.mp4", "out/rec.mp4", "video/mp4", true)
 	require.NoError(t, err)
 
-	// only ciphertext is stored, under the .age name, and size is the ciphertext's
-	require.NoFileExists(t, "out/rec.mp4")
-	stored, err := os.ReadFile("out/rec.mp4.age")
+	// stored under the original name, as ciphertext
+	stored, err := os.ReadFile("out/rec.mp4")
 	require.NoError(t, err)
 	require.EqualValues(t, len(stored), size)
 	require.NotContains(t, string(stored), string(plain))
-	require.Equal(t, plain, decryptFile(t, "out/rec.mp4.age", id))
+	require.Equal(t, plain, decryptFile(t, "out/rec.mp4", id))
 
-	// deleteAfterUpload removed the plaintext, and no encrypted temp file is left behind
+	// plaintext is deleted, and no temp file is left over
 	require.NoFileExists(t, "rec.mp4")
-	matches, err := filepath.Glob("*.age")
+	matches, err := filepath.Glob("egress-*.age")
 	require.NoError(t, err)
 	require.Empty(t, matches)
 }
@@ -86,7 +85,7 @@ func TestUploadEncryptedKeepsSourceWhenAsked(t *testing.T) {
 	_, _, err = u.Upload("rec.ogg", "rec.ogg", "audio/ogg", false)
 	require.NoError(t, err)
 	require.FileExists(t, "rec.ogg")
-	matches, _ := filepath.Glob("rec.ogg.*.age")
+	matches, _ := filepath.Glob("egress-*.age")
 	require.Empty(t, matches)
 }
 
@@ -105,7 +104,6 @@ func TestUploadWithoutEncryptionIsUnchanged(t *testing.T) {
 		b, err := os.ReadFile("rec.ogg.copy")
 		require.NoError(t, err)
 		require.Equal(t, "plain", string(b))
-		require.NoFileExists(t, "rec.ogg.copy.age")
 	}
 }
 
@@ -116,7 +114,7 @@ func TestUploadFailsClosed(t *testing.T) {
 	u, err := New(conf, nil, nil, nil, nil)
 	require.NoError(t, err)
 
-	// the source can't be read, so nothing may be uploaded, plaintext or otherwise
+	// source can't be read, so nothing should be uploaded
 	_, _, err = u.Upload("missing.mp4", "out/missing.mp4", "video/mp4", false)
 	require.Error(t, err)
 	var perr psrpc.Error
@@ -142,6 +140,20 @@ func TestBackupOnlyEncryptionStillEncryptsPrimary(t *testing.T) {
 
 	_, _, err = u.Upload("rec.ogg", "out/rec.ogg", "audio/ogg", false)
 	require.NoError(t, err)
-	require.NoFileExists(t, "out/rec.ogg")
-	require.Equal(t, []byte("plain"), decryptFile(t, "out/rec.ogg.age", id))
+	require.Equal(t, []byte("plain"), decryptFile(t, "out/rec.ogg", id))
+}
+
+func TestPrimaryAndBackupKeysCanBothDecrypt(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("rec.ogg", []byte("plain"), 0o644))
+
+	primary, id1 := encConf(t)
+	backup, id2 := encConf(t)
+	u, err := New(primary, backup, nil, nil, &config.PipelineConfig{Info: &livekit.EgressInfo{}})
+	require.NoError(t, err)
+
+	_, _, err = u.Upload("rec.ogg", "out/rec.ogg", "audio/ogg", false)
+	require.NoError(t, err)
+	require.Equal(t, []byte("plain"), decryptFile(t, "out/rec.ogg", id1))
+	require.Equal(t, []byte("plain"), decryptFile(t, "out/rec.ogg", id2))
 }

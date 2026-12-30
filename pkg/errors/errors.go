@@ -262,7 +262,7 @@ func ErrUploadFailed(location string, err error) error {
 	return psrpc.NewErrorf(psrpc.InvalidArgument, "%s upload failed: %w", location, err)
 }
 
-// ErrEncryptionFailed is Unavailable, not Internal: a 500 from the handler shuts the server down.
+// Unavailable on purpose, an Internal (500) error makes the handler shut the worker down.
 func ErrEncryptionFailed(err error) error {
 	return psrpc.NewErrorf(psrpc.Unavailable, "recording encryption failed: %v", err)
 }
