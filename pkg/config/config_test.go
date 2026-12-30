@@ -16,6 +16,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"strings"
@@ -435,6 +436,58 @@ func TestSegmentProtocol(t *testing.T) {
 		require.Equal(t, types.OutputTypeHLS, o.OutputType)
 		require.Equal(t, test.expectedSegmentOutputType, o.SegmentOutputType)
 		require.Equal(t, test.expectedInitSegment, o.InitSegmentFilename)
+	}
+}
+
+func TestSegmentDurationFollowsKeyFrameInterval(t *testing.T) {
+	stream := &livekit.StreamOutput{Protocol: livekit.StreamProtocol_RTMP, Urls: []string{"rtmp://localhost/live/key"}}
+
+	for _, test := range []struct {
+		keyFrameInterval float64
+		segmentDuration  uint32
+		expected         int
+	}{
+		{keyFrameInterval: 0.5, expected: 1},
+		{keyFrameInterval: 1.5, expected: 1},
+		{keyFrameInterval: 2, expected: 2},
+		{keyFrameInterval: 10, segmentDuration: 6, expected: 6},
+	} {
+		segments := &livekit.SegmentedFileOutput{
+			FilenamePrefix:  "segment",
+			PlaylistName:    "playlist",
+			SegmentDuration: test.segmentDuration,
+		}
+		newConfig := func() *PipelineConfig {
+			p := &PipelineConfig{
+				TmpDir:  t.TempDir(),
+				Outputs: make(map[types.EgressType][]OutputConfig),
+				Info:    &livekit.EgressInfo{EgressId: "egress_ID"},
+				Live:    true,
+			}
+			p.VideoEnabled = true
+			p.KeyFrameInterval = test.keyFrameInterval
+			return p
+		}
+
+		t.Run(fmt.Sprintf("v1 interval %v", test.keyFrameInterval), func(t *testing.T) {
+			p := newConfig()
+			require.NoError(t, p.updateEncodedOutputs(t.Context(), &livekit.RoomCompositeEgressRequest{
+				StreamOutputs:  []*livekit.StreamOutput{stream},
+				SegmentOutputs: []*livekit.SegmentedFileOutput{segments},
+			}))
+			require.Equal(t, test.expected, p.GetSegmentConfig().SegmentDuration)
+		})
+
+		t.Run(fmt.Sprintf("v2 interval %v", test.keyFrameInterval), func(t *testing.T) {
+			p := newConfig()
+			require.NoError(t, p.updateOutputs(t.Context(), &livekit.StartEgressRequest{
+				Outputs: []*livekit.Output{
+					{Config: &livekit.Output_Stream{Stream: stream}},
+					{Config: &livekit.Output_Segments{Segments: segments}},
+				},
+			}))
+			require.Equal(t, test.expected, p.GetSegmentConfig().SegmentDuration)
+		})
 	}
 }
 

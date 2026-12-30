@@ -184,8 +184,7 @@ func (p *PipelineConfig) updateEncodedOutputs(ctx context.Context, req egress.En
 	if segmentConf := p.Outputs[types.EgressTypeSegments]; segmentConf != nil {
 		if stream != nil && p.KeyFrameInterval > 0 {
 			// segment duration must match keyframe interval - use the lower of the two
-			conf := segmentConf[0].(*SegmentConfig)
-			conf.SegmentDuration = min(int(p.KeyFrameInterval), conf.SegmentDuration)
+			segmentConf[0].(*SegmentConfig).limitDuration(p.KeyFrameInterval)
 		}
 		p.KeyFrameInterval = 0
 	} else if p.KeyFrameInterval == 0 && p.Outputs[types.EgressTypeStream] != nil {
@@ -417,8 +416,7 @@ func (p *PipelineConfig) updateOutputs(ctx context.Context, req egress.EgressReq
 	// keyframe interval handling
 	if segmentConf := p.Outputs[types.EgressTypeSegments]; segmentConf != nil {
 		if hasStream && p.KeyFrameInterval > 0 {
-			conf := segmentConf[0].(*SegmentConfig)
-			conf.SegmentDuration = min(int(p.KeyFrameInterval), conf.SegmentDuration)
+			segmentConf[0].(*SegmentConfig).limitDuration(p.KeyFrameInterval)
 		}
 		p.KeyFrameInterval = 0
 	} else if p.KeyFrameInterval == 0 && p.Outputs[types.EgressTypeStream] != nil {
