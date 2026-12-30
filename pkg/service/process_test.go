@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"os/exec"
+	"path"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/livekit/protocol/utils"
 	"github.com/livekit/psrpc"
 
+	"github.com/livekit/egress/pkg/config"
 	"github.com/livekit/egress/pkg/errors"
 )
 
@@ -53,10 +55,16 @@ func TestLaunchReadyThenExit(t *testing.T) {
 }
 
 func launchTestProcess(t *testing.T, pm ProcessManager, egressID string, cmd *exec.Cmd) (func() error, error) {
-	t.Cleanup(func() { pm.ProcessFinished(egressID) })
+	handlerID := utils.NewGuid("EGH_")
+	ipcHandlerDir := path.Join(config.TmpDir, handlerID)
+	t.Cleanup(func() {
+		require.DirExists(t, ipcHandlerDir)
+		pm.ProcessFinished(egressID)
+		require.NoDirExists(t, ipcHandlerDir)
+	})
 	return pm.Launch(
 		context.Background(),
-		utils.NewGuid("EGH_"),
+		handlerID,
 		&rpc.StartEgressRequest{EgressId: egressID},
 		&livekit.EgressInfo{EgressId: egressID},
 		cmd,
