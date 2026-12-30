@@ -124,10 +124,12 @@ func TestUploadFailsClosed(t *testing.T) {
 }
 
 func TestInvalidRecipientRefusesToStart(t *testing.T) {
-	_, err := New(&config.StorageConfig{
-		Encryption: &config.EncryptionConfig{Enabled: true, Recipients: []string{"bogus"}},
-	}, nil, nil, nil, nil)
-	require.Error(t, err)
+	for _, recipients := range [][]string{{"bogus"}, nil} {
+		_, err := New(&config.StorageConfig{
+			Encryption: &config.EncryptionConfig{Enabled: true, Recipients: recipients},
+		}, nil, nil, nil, nil)
+		require.Error(t, err, "recipients: %v", recipients)
+	}
 }
 
 func TestBackupOnlyEncryptionStillEncryptsPrimary(t *testing.T) {

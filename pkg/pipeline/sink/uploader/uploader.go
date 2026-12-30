@@ -75,13 +75,18 @@ func New(primary, backup *config.StorageConfig, monitor *stats.HandlerMonitor, s
 
 	// The file is encrypted once and the same bytes go to primary and backup, so use the keys from both
 	// configs. That way whoever holds either key can read it, and backup never gets plaintext.
-	var recipients []string
+	var (
+		recipients []string
+		enabled    bool
+	)
 	for _, c := range []*config.StorageConfig{primary, backup} {
 		if c != nil && c.Encryption != nil && c.Encryption.Enabled {
+			enabled = true
 			recipients = append(recipients, c.Encryption.Recipients...)
 		}
 	}
-	if len(recipients) > 0 {
+	// enabled with no keys is an error here too, not just in startup validation (debug storage isn't validated there)
+	if enabled {
 		e, err := encryption.New(recipients)
 		if err != nil {
 			return nil, errors.ErrEncryptionFailed(err)
