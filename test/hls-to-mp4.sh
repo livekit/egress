@@ -24,3 +24,10 @@ for format in mpegts fmp4; do
         exit 1
     fi
 done
+
+# A link followed by .. names the parent of the link's target.
+mkdir -p fmp4/archive exports/archive exports/mp4
+ln -s fmp4/archive input-link
+ln -s exports/archive output-link
+"$helper" "input-link/../$room.m3u8" "output-link/../mp4/recording.mp4"
+cmp fmp4.mp4 exports/mp4/recording.mp4

@@ -14,7 +14,7 @@ if [ -e "$output" ]; then
 fi
 
 directory=$(dirname -- "$playlist")
-output_dir=$(CDPATH= cd -- "$(dirname -- "$output")" && pwd)
+output_dir=$(CDPATH= cd -P -- "$(dirname -- "$output")" && pwd -P)
 temp_dir=$(mktemp -d -- "$output_dir/.hls-to-mp4.XXXXXX")
 trap 'rm -f -- "$temp_dir/playlist.m3u8" "$temp_dir/recording.mp4"; rmdir -- "$temp_dir"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -50,7 +50,7 @@ fi
 
 # Resolve the staged playlist's file:./ references from the original directory.
 (
-    CDPATH= cd -- "$directory"
+    CDPATH= cd -P -- "$directory"
     ffmpeg -nostdin -hide_banner -loglevel error -n -i "$temp_dir/playlist.m3u8" -c copy "$temp_dir/recording.mp4"
 )
 mv -n -- "$temp_dir/recording.mp4" "$output"
