@@ -22,6 +22,7 @@ import (
 	"github.com/livekit/protocol/logger"
 	"github.com/livekit/storage"
 
+	"github.com/livekit/egress/pkg/encryption"
 	"github.com/livekit/egress/pkg/errors"
 )
 
@@ -35,8 +36,28 @@ type StorageConfig struct {
 	AliOSS *storage.AliOSSConfig `yaml:"alioss"` // upload to aliyun
 	OCI    *storage.OCIConfig    `yaml:"oci"`    // upload to oracle
 
+	// encrypt files with age before uploading, off by default
+	Encryption *EncryptionConfig `yaml:"encryption,omitempty"`
+
 	// FromRequest is set for storage supplied in the egress request; storage from the config file belongs to the operator.
 	FromRequest bool `yaml:"-"`
+}
+
+// EncryptionConfig lists age public keys (age1...). The private keys stay with whoever reads the recordings.
+type EncryptionConfig struct {
+	Enabled    bool     `yaml:"enabled"`
+	Recipients []string `yaml:"recipients"`
+}
+
+// ValidateEncryption rejects enabled encryption with no valid key, so a typo can't end up as plaintext uploads.
+func (c *StorageConfig) ValidateEncryption() error {
+	if c == nil || c.Encryption == nil || !c.Encryption.Enabled {
+		return nil
+	}
+	if _, err := encryption.New(c.Encryption.Recipients); err != nil {
+		return errors.ErrInvalidInput("storage.encryption: " + err.Error())
+	}
+	return nil
 }
 
 func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageConfig, error) {
@@ -44,6 +65,8 @@ func (p *PipelineConfig) getStorageConfig(req egress.UploadRequest) (*StorageCon
 	if p.StorageConfig != nil {
 		sc.Prefix = p.StorageConfig.Prefix
 		sc.GeneratePresignedUrl = p.StorageConfig.GeneratePresignedUrl
+		// set by the operator, a request can't turn it off
+		sc.Encryption = p.StorageConfig.Encryption
 	}
 
 	if s3 := req.GetS3(); s3 != nil {

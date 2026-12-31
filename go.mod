@@ -14,6 +14,7 @@ go 1.26.9
 tool github.com/maxbrunsfeld/counterfeiter/v6
 
 require (
+	filippo.io/age v1.2.1
 	github.com/Shopify/toxiproxy/v2 v2.12.0
 	github.com/aws/smithy-go v1.30.0
 	github.com/chromedp/cdproto v0.161.7

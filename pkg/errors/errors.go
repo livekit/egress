@@ -262,6 +262,11 @@ func ErrUploadFailed(location string, err error) error {
 	return psrpc.NewErrorf(psrpc.InvalidArgument, "%s upload failed: %w", location, err)
 }
 
+// Unavailable on purpose, an Internal (500) error makes the handler shut the worker down.
+func ErrEncryptionFailed(err error) error {
+	return psrpc.NewErrorf(psrpc.Unavailable, "recording encryption failed: %v", err)
+}
+
 func ErrUploadQueueFull(sink string, pending int) error {
 	return psrpc.NewErrorf(psrpc.Internal, "%s upload queue full (%d pending): storage cannot keep up", sink, pending)
 }
