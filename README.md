@@ -39,6 +39,19 @@ Irrespective of method used, when moving between protocols, containers or encodi
 
 Files can be uploaded to any S3 compatible storage, Azure, or GCP.
 
+### Convert a downloaded HLS recording to MP4
+
+Download the completed event playlist (`playlist_name`) and the files it references, keeping their relative paths.
+For fMP4 recordings, include the initialization file named in `#EXT-X-MAP`. The optional `live_playlist_name`
+only contains the last few segments of the recording.
+
+With [FFmpeg](https://ffmpeg.org/download.html) on your `PATH`, run the helper for your platform:
+
+- Linux or macOS: [`./scripts/hls-to-mp4.sh "recordings/session.m3u8" "session.mp4"`](scripts/hls-to-mp4.sh)
+- Windows (Command Prompt): [`scripts\hls-to-mp4.bat "recordings\session.m3u8" "session.mp4"`](scripts/hls-to-mp4.bat)
+
+The helper copies the audio and video without re-encoding and leaves any existing output file untouched.
+
 ### MCAP export
 
 A media source and a single `MCAP` file output writes a [Foxglove](https://foxglove.dev)-compatible MCAP file
