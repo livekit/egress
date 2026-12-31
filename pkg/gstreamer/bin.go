@@ -185,9 +185,9 @@ func (b *Bin) addBin(bin *Bin, direction gst.PadDirection) error {
 	var err error
 	bin.mu.Lock()
 	if direction == gst.PadDirectionSource {
-		err = linkPeersLocked(bin, b)
+		err = linkPeersLocked(bin, b, state == StateStarted)
 	} else {
-		err = linkPeersLocked(b, bin)
+		err = linkPeersLocked(b, bin, false)
 	}
 	bin.mu.Unlock()
 	if err != nil {
@@ -701,7 +701,7 @@ func (b *Bin) link() error {
 
 		for _, src := range getPeerSrcs(b.srcs) {
 			src.mu.Lock()
-			err := linkPeersLocked(src, b)
+			err := linkPeersLocked(src, b, false)
 			src.mu.Unlock()
 			if err != nil {
 				return err
@@ -710,7 +710,7 @@ func (b *Bin) link() error {
 
 		for _, sink := range getPeerSinks(b.sinks) {
 			sink.mu.Lock()
-			err := linkPeersLocked(b, sink)
+			err := linkPeersLocked(b, sink, false)
 			sink.mu.Unlock()
 			if err != nil {
 				return err
@@ -730,7 +730,7 @@ func (b *Bin) link() error {
 				if addQueues {
 					err = b.queueLinkPeersLocked(src, sink)
 				} else {
-					err = linkPeersLocked(src, sink)
+					err = linkPeersLocked(src, sink, false)
 				}
 				sink.mu.Unlock()
 				if err != nil {
@@ -745,7 +745,28 @@ func (b *Bin) link() error {
 	return nil
 }
 
-func linkPeersLocked(src, sink *Bin) error {
+// startMissedBins starts the source bins that no state pass of the pipeline visited.
+func (b *Bin) startMissedBins() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for _, src := range b.srcs {
+		src.startMissedBins()
+		if src.bin.GetCurrentState() != gst.StateNull {
+			continue
+		}
+		logger.Debugw("starting missed bin", "bin", src.bin.GetName())
+		if !src.bin.SyncStateWithParent() {
+			b.OnError(errors.ErrGstPipelineError(fmt.Errorf("failed to sync %s state with parent", src.bin.GetName())))
+		}
+	}
+	for _, sink := range b.sinks {
+		sink.startMissedBins()
+	}
+}
+
+// linkPeersLocked links src to sink. With starting set, a src bin in NULL is left for the pipeline's state passes to start.
+func linkPeersLocked(src, sink *Bin, starting bool) error {
 	srcPad, sinkPad, err := createGhostPadsLocked(src, sink, nil)
 	if err != nil {
 		return err
@@ -762,6 +783,10 @@ func linkPeersLocked(src, sink *Bin) error {
 				}
 				return gst.PadProbeRemove
 			})
+			if starting {
+				logger.Debugw("leaving bin start to the pipeline", "bin", src.bin.GetName())
+				return nil
+			}
 			if !src.bin.SyncStateWithParent() {
 				return fmt.Errorf("failed to sync %s state with parent", src.bin.GetName())
 			}

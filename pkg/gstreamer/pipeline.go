@@ -127,6 +127,7 @@ func (p *Pipeline) Run() error {
 		return err
 	}
 	if _, ok := p.UpgradeState(StateRunning); ok {
+		p.startMissedBins()
 		p.loop.Run()
 	}
 
