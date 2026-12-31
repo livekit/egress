@@ -131,6 +131,7 @@ func (pm *processManager) Launch(
 
 	ipcClient, err := ipc.NewHandlerClient(ipcHandlerDir)
 	if err != nil {
+		_ = os.RemoveAll(ipcHandlerDir)
 		return nil, err
 	}
 
@@ -385,6 +386,9 @@ func (pm *processManager) ProcessFinished(egressID string) {
 		logger.Debugw("process finished, closing handler client", "egressID", egressID)
 		p.ipcHandlerClient.Close()
 		p.closed.Break()
+		if err := os.RemoveAll(path.Join(config.TmpDir, p.handlerID)); err != nil {
+			logger.Warnw("could not remove handler ipc dir", err, "egressID", egressID)
+		}
 	}
 
 	delete(pm.activeHandlers, egressID)
