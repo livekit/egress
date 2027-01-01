@@ -48,6 +48,7 @@ const (
 	discontinuityTolerance  = 500 * time.Millisecond
 	pipelineCheckInterval   = 5 * time.Second
 	cSamplesQueueDepth      = 100
+	audioSampleDuration     = 20 * time.Millisecond
 	drainingTimeout         = time.Second * 3
 	unsubscribedGracePeriod = time.Second * 2
 	// ends the tail silence fill before drainingTimeout lets start() send EOS mid-push
@@ -552,7 +553,8 @@ func (w *AppWriter) onPacket(sample []jitter.ExtPacket) {
 	}
 	// drop old samples if queue is overflowing
 	dropped := false
-	for w.samplesLen > cSamplesQueueDepth {
+	maxQueueDepth := w.samplesQueueDepth()
+	for w.samplesLen > maxQueueDepth {
 		if w.samplesHead != nil {
 			itemToDrop := w.samplesHead
 			w.samplesHead = w.samplesHead.next
@@ -1055,6 +1057,20 @@ func (w *AppWriter) exceedsFillBudget(pts time.Duration) bool {
 
 func pauseFillBudget(mixerLatency time.Duration) time.Duration {
 	return max(discontinuityTolerance, mixerLatency)
+}
+
+// samplesQueueDepth sizes the post-jitter sample queue to hold a full jitter
+// buffer burst of 20 ms audio packets after an unrecovered loss plus an equal
+// margin for transient pipeline or network stalls, never below cSamplesQueueDepth.
+func samplesQueueDepth(jitterBufferLatency time.Duration) int {
+	return max(cSamplesQueueDepth, int((2*jitterBufferLatency)/audioSampleDuration))
+}
+
+func (w *AppWriter) samplesQueueDepth() int {
+	if w.conf == nil {
+		return cSamplesQueueDepth
+	}
+	return samplesQueueDepth(w.conf.Latency.JitterBufferLatency)
 }
 
 func (w *AppWriter) shouldRemoveBeforeDrain() bool {
