@@ -72,6 +72,67 @@ func TestVideoHoldRepeatsLastFrame(t *testing.T) {
 	})
 }
 
+func TestVideoHoldOnSelectorInput(t *testing.T) {
+	// a paused camera on a non-live input-selector: held GAPs show its last frame again, and black when it has none
+	initGStreamer(t)
+	codec := gapTestCodecs[0]
+	packets := gapTestRTPPackets(t, codec, 2*gapTestFPS)
+	firstSecond, secondSecond := splitAt(packets, time.Second)
+	// a decoder may hold the last frame until its next input, and videorate the last frame it got
+	held := 3 * gapTestFrame
+
+	t.Run("HeldMidStream", func(t *testing.T) {
+		h := newSelectorGapHarness(t, codec)
+		h.push(firstSecond, 0)
+		h.heldGap(time.Second, time.Second)
+		h.requireOutputThrough(2*time.Second - held)
+		h.push(secondSecond, 2*time.Second)
+		h.requireOutputThrough(3*time.Second - held)
+
+		requireColor(t, h.out, 0, 3*time.Second-held, true)
+	})
+
+	t.Run("StartsHeld", func(t *testing.T) {
+		h := newSelectorGapHarness(t, codec)
+		h.heldGap(0, time.Second)
+		h.requireOutputThrough(time.Second - held)
+		h.push(firstSecond, time.Second)
+		h.requireOutputThrough(2*time.Second - held)
+
+		requireColor(t, h.out, 0, time.Second-gapTestFrame, false)
+		requireColor(t, h.out, time.Second, 2*time.Second-held, true)
+	})
+
+	t.Run("HeldAfterMute", func(t *testing.T) {
+		// a plain GAP leaves nothing to repeat, so the held GAP after it stays black
+		h := newSelectorGapHarness(t, codec)
+		h.push(firstSecond, 0)
+		h.gap(time.Second, time.Second/2)
+		h.heldGap(1500*time.Millisecond, time.Second/2)
+		h.requireOutputThrough(2*time.Second - held)
+		h.push(secondSecond, 2*time.Second)
+		h.requireOutputThrough(3*time.Second - held)
+
+		requireColor(t, h.out, 0, time.Second-gapTestFrame, true)
+		requireColor(t, h.out, time.Second+gapTestFrame, 2*time.Second-gapTestFrame, false)
+		requireColor(t, h.out, 2*time.Second+gapTestFrame, 3*time.Second-held, true)
+	})
+
+	t.Run("MutedAfterHeld", func(t *testing.T) {
+		h := newSelectorGapHarness(t, codec)
+		h.push(firstSecond, 0)
+		h.heldGap(time.Second, time.Second/2)
+		h.gap(1500*time.Millisecond, time.Second/2)
+		h.requireOutputThrough(2*time.Second - held)
+		h.push(secondSecond, 2*time.Second)
+		h.requireOutputThrough(3*time.Second - held)
+
+		requireColor(t, h.out, 0, 1500*time.Millisecond-2*gapTestFrame, true)
+		requireColor(t, h.out, 1500*time.Millisecond+gapTestFrame, 2*time.Second-gapTestFrame, false)
+		requireColor(t, h.out, 2*time.Second+gapTestFrame, 3*time.Second-held, true)
+	})
+}
+
 func TestVideoGapFillAcrossResize(t *testing.T) {
 	// a muted camera whose cell shrinks between two GAPs: the output keeps going and draws nothing for it
 	initGStreamer(t)

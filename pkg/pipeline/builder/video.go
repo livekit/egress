@@ -1457,6 +1457,10 @@ func (b *VideoBin) addVideoConverter(bin *gstreamer.Bin, name string, screenShar
 		return errors.ErrGstPipelineError(err)
 	}
 
+	if !b.conf.Live {
+		installVideoHold(videoConvert.GetStaticPad("sink"))
+	}
+
 	return bin.AddElements(videoQueue, videoConvert, videoScale, caps)
 }
 
