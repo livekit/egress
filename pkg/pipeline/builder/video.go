@@ -1508,6 +1508,7 @@ func (b *VideoBin) addCompositorInput(bin *gstreamer.Bin, videoQueue *gst.Elemen
 	if !b.conf.Live {
 		installVideoHold(crop.GetStaticPad("sink"))
 		installVideoGapFill(videoRate.GetStaticPad("sink"), newEmptyGapBuffer, false)
+		installVideoRateResizeRepeat(videoRate.GetStaticPad("sink"))
 	}
 
 	return bin.AddElements(videoQueue, crop, videoScale, videoConvert, videoRate, caps)

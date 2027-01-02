@@ -238,6 +238,7 @@ func newCompositorGapHarness(t *testing.T, codec gapTestCodec, hold bool) *video
 		installVideoHold(convert.GetStaticPad("sink"))
 	}
 	installVideoGapFill(rate.GetStaticPad("sink"), newEmptyGapBuffer, false)
+	installVideoRateResizeRepeat(rate.GetStaticPad("sink"))
 
 	require.NoError(t, p.AddSourceBin(srcBin))
 	require.NoError(t, p.AddSinkBin(sinkBin))

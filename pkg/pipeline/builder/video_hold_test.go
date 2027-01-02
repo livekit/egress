@@ -72,6 +72,28 @@ func TestVideoHoldRepeatsLastFrame(t *testing.T) {
 	})
 }
 
+func TestVideoGapFillAcrossResize(t *testing.T) {
+	// a muted camera whose cell shrinks between two GAPs: the output keeps going and draws nothing for it
+	initGStreamer(t)
+	codec := gapTestCodecs[0]
+	packets := gapTestRTPPackets(t, codec, 2*gapTestFPS)
+	firstSecond, secondSecond := splitAt(packets, time.Second)
+
+	h := newCompositorGapHarness(t, codec, true)
+	h.push(firstSecond, 0)
+	h.gap(time.Second, time.Second/2)
+	h.requireOutputThrough(1500*time.Millisecond - 2*gapTestFrame)
+	h.resize(32, 32)
+	h.gap(1500*time.Millisecond, time.Second/2)
+	h.requireOutputThrough(2*time.Second - 2*gapTestFrame)
+	h.push(secondSecond, 2*time.Second)
+	out := h.finish()
+
+	requireColor(t, out, 0, time.Second-gapTestFrame, true)
+	requireColor(t, out, time.Second+gapTestFrame, 2*time.Second-gapTestFrame, false)
+	requireColor(t, out, 2*time.Second+gapTestFrame, 3*time.Second-gapTestFrame, true)
+}
+
 func TestHeldGapEventIsMarked(t *testing.T) {
 	initGStreamer(t)
 	held := gstreamer.NewHeldGapEvent(time.Second, 500*time.Millisecond)
