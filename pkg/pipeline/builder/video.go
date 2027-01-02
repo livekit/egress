@@ -1457,6 +1457,10 @@ func (b *VideoBin) addVideoConverter(bin *gstreamer.Bin, name string, screenShar
 		return errors.ErrGstPipelineError(err)
 	}
 
+	if !b.conf.Live {
+		installVideoHold(videoConvert.GetStaticPad("sink"))
+	}
+
 	return bin.AddElements(videoQueue, videoConvert, videoScale, caps)
 }
 
@@ -1506,7 +1510,9 @@ func (b *VideoBin) addCompositorInput(bin *gstreamer.Bin, videoQueue *gst.Elemen
 	b.watchSrcDimensions(crop.GetStaticPad("sink"), name)
 
 	if !b.conf.Live {
+		installVideoHold(crop.GetStaticPad("sink"))
 		installVideoGapFill(videoRate.GetStaticPad("sink"), newEmptyGapBuffer, false)
+		installVideoRateResizeRepeat(videoRate.GetStaticPad("sink"))
 	}
 
 	return bin.AddElements(videoQueue, crop, videoScale, videoConvert, videoRate, caps)

@@ -21,6 +21,8 @@ import (
 	"github.com/go-gst/go-gst/gst"
 
 	"github.com/livekit/protocol/logger"
+
+	"github.com/livekit/egress/pkg/gstreamer"
 )
 
 // newEmptyGapBuffer is a compositor input's gap fill: the compositor draws nothing for it
@@ -147,5 +149,129 @@ func installVideoGapFill(sinkPad *gst.Pad, newFill func(caps *gst.Caps) *gst.Buf
 			filling, lastMark = true, pts
 		}
 		return gst.PadProbeDrop
+	})
+}
+
+// installVideoHold turns held GAP events at sinkPad into the pad's last frame again, at the gap's start and end and
+// just before the next frame, so the elements downstream crop and scale it like any frame. A held GAP with no frame
+// to repeat passes on like any other GAP, and after either the pad has no frame to repeat until its next one.
+func installVideoHold(sinkPad *gst.Pad) {
+	var (
+		holding  bool // a held frame is out and no frame has followed it
+		chaining bool
+		lastMark time.Duration
+		last     *gst.Buffer // the pad's latest frame under its current caps
+	)
+	setLast := func(buf *gst.Buffer) {
+		if last != nil {
+			last.Unref()
+		}
+		last = buf
+	}
+	hold := func(pad *gst.Pad, pts time.Duration) bool {
+		if last == nil {
+			return false
+		}
+		buf := last.Copy()
+		buf.SetPresentationTimestamp(gst.ClockTime(pts))
+		buf.SetDuration(gst.ClockTimeNone)
+		buf.UnsetFlags(gst.BufferFlagDiscont)
+		// recursive stream lock: the marks enter the pad in order
+		chaining = true
+		flow := pad.Chain(buf)
+		chaining = false
+		if flow != gst.FlowOK {
+			logger.Debugw("could not hold video frame", "flow", flow, "held", pts)
+		}
+		return flow == gst.FlowOK
+	}
+
+	sinkPad.AddProbe(gst.PadProbeTypeBuffer, func(pad *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		buf := info.GetBuffer()
+		if chaining || buf == nil {
+			return gst.PadProbeOK
+		}
+		if holding {
+			holding = false
+			// the held frame reaches up to the next one, which may come well after the gap's end
+			if pts := buf.PresentationTimestamp(); pts != gst.ClockTimeNone {
+				if mark := time.Duration(pts) - gapFillLead; mark > lastMark {
+					hold(pad, mark)
+				}
+			}
+		}
+		setLast(buf.Ref())
+		return gst.PadProbeOK
+	})
+
+	sinkPad.AddProbe(gst.PadProbeTypeEventDownstream, func(pad *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		event := info.GetEvent()
+		if event == nil {
+			return gst.PadProbeOK
+		}
+		switch event.Type() {
+		case gst.EventTypeCaps:
+			if current := pad.GetCurrentCaps(); current == nil || !current.IsEqual(event.ParseCaps()) {
+				setLast(nil)
+			}
+		case gst.EventTypeEOS:
+			setLast(nil)
+		case gst.EventTypeGap:
+			if last == nil || !gstreamer.IsHeldGap(event) {
+				setLast(nil)
+				holding = false
+				return gst.PadProbeOK
+			}
+			start, duration := event.ParseGap()
+			marks := []time.Duration{start}
+			if duration > gapFillLead {
+				marks = append(marks, start+duration-gapFillLead)
+			}
+			for _, pts := range marks {
+				if !hold(pad, pts) {
+					return gst.PadProbeOK
+				}
+				holding, lastMark = true, pts
+			}
+			return gst.PadProbeDrop
+		}
+		return gst.PadProbeOK
+	})
+}
+
+// installVideoRateResizeRepeat sends a videorate's sinkPad the first buffer in a new size twice: videorate drops the
+// first buffer it gets after its input size changes. Installed after the pad's gap fill, so fills repeat too.
+func installVideoRateResizeRepeat(sinkPad *gst.Pad) {
+	var (
+		resized  bool // the pad's caps changed and no buffer has followed
+		chaining bool
+	)
+
+	sinkPad.AddProbe(gst.PadProbeTypeEventDownstream, func(pad *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		event := info.GetEvent()
+		// videorate sends its own pad caps events while it handles a buffer
+		if chaining || event == nil || event.Type() != gst.EventTypeCaps {
+			return gst.PadProbeOK
+		}
+		if current := pad.GetCurrentCaps(); current != nil && !current.IsEqual(event.ParseCaps()) {
+			resized = true
+		}
+		return gst.PadProbeOK
+	})
+
+	sinkPad.AddProbe(gst.PadProbeTypeBuffer, func(pad *gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		buf := info.GetBuffer()
+		if chaining || !resized || buf == nil {
+			return gst.PadProbeOK
+		}
+		resized = false
+		// recursive stream lock: the copy enters the pad ahead of the buffer
+		chaining = true
+		flow := pad.Chain(buf.Copy())
+		chaining = false
+		if flow != gst.FlowOK {
+			logger.Debugw("could not repeat the first video buffer in a new size", "flow", flow)
+		}
+		return gst.PadProbeOK
 	})
 }

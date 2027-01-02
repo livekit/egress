@@ -154,6 +154,7 @@ type videoGapHarness struct {
 	t    *testing.T
 	src  *app.Source
 	sink *app.Sink
+	cell *gst.Element // the capsfilter that sizes the compositor input
 	out  []gapTestOutput
 }
 
@@ -196,6 +197,11 @@ func newSelectorGapHarness(t *testing.T, codec gapTestCodec) *videoGapHarness {
 // newVideoGapHarness builds a compositor input: buildVideoAppSrcBin's decoder for a non-live compositing
 // pipeline, then videorate and caps into a non-live compositor
 func newVideoGapHarness(t *testing.T, codec gapTestCodec) *videoGapHarness {
+	return newCompositorGapHarness(t, codec, false)
+}
+
+// newCompositorGapHarness builds one non-live compositor input; with hold, held GAPs repeat its last frame
+func newCompositorGapHarness(t *testing.T, codec gapTestCodec, hold bool) *videoGapHarness {
 	p, err := gstreamer.NewPipeline("video_gap_test", 0, false, &gstreamer.Callbacks{})
 	require.NoError(t, err)
 
@@ -221,21 +227,25 @@ func newVideoGapHarness(t *testing.T, codec gapTestCodec) *videoGapHarness {
 		require.NoError(t, sinkBin.AddElement(el))
 		return el
 	}
-	add("videoconvert")
+	convert := add("videoconvert")
 	add("videoscale")
 	rate := add("videorate", "skip-to-first", "true")
-	add("capsfilter", "caps", gapTestRawCaps)
+	cell := add("capsfilter", "caps", gapTestRawCaps)
 	add("compositor", "background", "black")
 	add("capsfilter", "caps", gapTestRawCaps)
 	out := add("appsink", "sync", "false")
+	if hold {
+		installVideoHold(convert.GetStaticPad("sink"))
+	}
 	installVideoGapFill(rate.GetStaticPad("sink"), newEmptyGapBuffer, false)
+	installVideoRateResizeRepeat(rate.GetStaticPad("sink"))
 
 	require.NoError(t, p.AddSourceBin(srcBin))
 	require.NoError(t, p.AddSinkBin(sinkBin))
 	require.NoError(t, p.Link())
 	require.NoError(t, p.SetState(gst.StatePlaying))
 	t.Cleanup(func() { _ = p.SetState(gst.StateNull) })
-	return &videoGapHarness{t: t, src: src, sink: app.SinkFromElement(out)}
+	return &videoGapHarness{t: t, src: src, sink: app.SinkFromElement(out), cell: cell}
 }
 
 func (h *videoGapHarness) gap(start, duration time.Duration) {
